@@ -45,5 +45,13 @@ with st.sidebar.form("params"):
         init_tilt = st.number_input("Initial tilt (deg)", 0.0, 30.0, D.init_tilt_deg, 0.5, key="p_itilt")
 
     with st.expander("Thrust", expanded=True):
-        mode_ui = st.selectbox("Thrust mode", ["direct", "physics", "curve", "pressure fit"], index=0, key="p_mode",
-                               help="direct: you set the maximum thrust.  physics: nozzle equations.  "
+              mode_ui = st.selectbox(
+            "Thrust mode",
+            ["direct", "physics", "curve", "pressure fit"],
+            index=0,
+            key="p_mode",
+            help="direct: you set the maximum thrust. "
+                 "physics: nozzle equations. "
+                 "curve: measured servo-angle vs thrust table. "
+                 "pressure fit: maximum thrust from measured pressure fit."
+        )
