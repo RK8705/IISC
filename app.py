@@ -4,6 +4,7 @@ Run with:   streamlit run app.py
 """
 from __future__ import annotations
 
+import json
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -34,8 +35,8 @@ with st.sidebar.form("params"):
 
     with st.expander("Mission", expanded=True):
         mass = st.number_input("Mass (kg)  [USER max budget]", 0.5, 3.0, D.mass, 0.05, key="p_mass")
-        release_h = st.number_input("Release height, feet above ground (m)", 0.5, 12.0, D.release_h, 0.1, key="p_rel",
-                                    help="Above ~2 m the VL53L0X (2 m range) cannot see the ground - sensor not final.")
+        release_h = st.number_input("Release height, feet reference above ground (m)", 0.5, 12.0, D.release_h, 0.1, key="p_rel",
+                                    help="Mission altitude is referenced to the level-standing foot geometry. The actual first foot contact is calculated separately from the CAD geometry.")
         ignition_h = st.number_input("Ignition height, feet above ground (m)", 0.2, 11.0, D.ignition_h, 0.1, key="p_ign")
         tumble = st.number_input("Release tumble rate (deg/s)  [PLACE]", 0.0, 120.0, D.tumble_dps, 1.0, key="p_tum",
                                  help="Unmeasured. Sweep it - it is the biggest unknown in the free-fall phase.")
@@ -86,7 +87,21 @@ with st.sidebar.form("params"):
                                  help="Pivot-to-CoM is 13.74 mm. Swinging nozzle mass shifts the CoM and cuts the effective "
                                       "arm to about 6.5 mm at 1.5 kg (first-order estimate).")
         off_mm = st.number_input("Pivot lateral offset (mm)  [CAD]", -2.0, 2.0, D.pivot_x_off_m * 1e3, 0.01, key="p_off")
-        scale_I = st.checkbox("Scale CAD inertia with mass", value=D.scale_inertia_with_mass, key="p_scaleI")
+        scale_I = st.checkbox("Scale CAD inertia with mass", value=D.scale_inertia_with_mass, key="p_scaleI",
+                              help="Approximation: assumes added mass has the same normalized distribution as the CAD assembly. Replace with measured whole-vehicle inertia when available.")
+        custom_I = st.checkbox("Use a measured/custom CoM inertia tensor", value=D.use_custom_inertia, key="p_customI")
+        if custom_I:
+            st.caption("Enter the symmetric tensor in kg·m², in the right-handed model axes (x = Fusion X, y = −Fusion Z, z = Fusion Y).")
+            ic1, ic2, ic3 = st.columns(3)
+            Ixx = ic1.number_input("Ixx", min_value=-1.0, max_value=1.0, value=D.inertia_xx, format="%.6f", key="p_Ixx")
+            Iyy = ic2.number_input("Iyy", min_value=-1.0, max_value=1.0, value=D.inertia_yy, format="%.6f", key="p_Iyy")
+            Izz = ic3.number_input("Izz", min_value=-1.0, max_value=1.0, value=D.inertia_zz, format="%.6f", key="p_Izz")
+            Ixy = ic1.number_input("Ixy", min_value=-1.0, max_value=1.0, value=D.inertia_xy, format="%.6f", key="p_Ixy")
+            Ixz = ic2.number_input("Ixz", min_value=-1.0, max_value=1.0, value=D.inertia_xz, format="%.6f", key="p_Ixz")
+            Iyz = ic3.number_input("Iyz", min_value=-1.0, max_value=1.0, value=D.inertia_yz, format="%.6f", key="p_Iyz")
+        else:
+            Ixx, Iyy, Izz, Ixy, Ixz, Iyz = (D.inertia_xx, D.inertia_yy, D.inertia_zz,
+                                             D.inertia_xy, D.inertia_xz, D.inertia_yz)
 
     with st.expander("Controller"):
         ctrl = st.selectbox("Attitude controller", ["PD", "SMC"], key="p_ctrl")
@@ -109,6 +124,13 @@ with st.sidebar.form("params"):
         lpf = st.number_input("Gimbal command low-pass (Hz, 0 = off)  [PLACE]", 0.0, 200.0, D.gimbal_lpf_hz, 1.0, key="p_lpf",
                               help="Smooths the command so the servo does not buzz. 15 Hz removes most of the jitter at 50 Hz refresh.")
         latency = st.number_input("Sensing latency (ms)  [sensor not final]", 0.0, 200.0, D.latency_s * 1e3, 1.0, key="p_lat_ms")
+
+    with st.expander("Sensor model (optional, placeholder tolerances)"):
+        sensor_noise_on = st.checkbox("Enable IMU / velocity measurement noise", value=D.sensor_noise_on, key="p_sensor_on")
+        gyro_noise = st.number_input("Gyroscope white noise (deg/s, 1-sigma)", 0.0, 10.0, D.gyro_noise_dps, 0.05, key="p_gyro_noise")
+        gyro_bias = st.number_input("Gyroscope run bias (deg/s, 1-sigma)", 0.0, 10.0, D.gyro_bias_dps, 0.05, key="p_gyro_bias")
+        attitude_noise = st.number_input("Attitude measurement noise (deg, 1-sigma)", 0.0, 5.0, D.attitude_noise_deg, 0.05, key="p_att_noise")
+        velocity_noise = st.number_input("Velocity measurement noise (m/s, 1-sigma)", 0.0, 1.0, D.velocity_noise_mps, 0.01, key="p_vel_noise")
 
     with st.expander("Disturbance and position hold"):
         dist_type = st.selectbox("Disturbance", ["none", "force pulse", "torque pulse", "rate kick"], key="p_dtype",
@@ -161,15 +183,23 @@ def build_config() -> tuple[Config | None, str]:
         feed_limit_kgs=feed_lim, p0_pa=p0_bar * 1e5, cd=cd, throat_d_mm=throat, exit_d_mm=exit_d,
         needle_half_angle_deg=n_ang, needle_stroke_mm=stroke, gimbal_max_deg=g_max, servo_noload_dps=sv_nl,
         servo_derate=sv_dr, linkage_ratio=link, gimbal_tau=g_tau, thrust_tau=t_tau, needle_slew_mm_s=n_slew,
-        tvc_arm_m=arm_mm * 1e-3, pivot_x_off_m=off_mm * 1e-3, scale_inertia_with_mass=scale_I, ctrl=ctrl,
+        tvc_arm_m=arm_mm * 1e-3, pivot_x_off_m=off_mm * 1e-3, scale_inertia_with_mass=scale_I,
+        use_custom_inertia=custom_I, inertia_xx=Ixx, inertia_yy=Iyy, inertia_zz=Izz,
+        inertia_xy=Ixy, inertia_xz=Ixz, inertia_yz=Iyz, ctrl=ctrl,
         smc_lambda=lam, smc_K=Ksw, smc_phi=phi, pd_kp=kp, pd_kd=kd, k_v=kv, lead_s=lead, v_td=v_td,
         a_prof=a_prof, decel_margin=dmargin, lat_gain=lat_gain, thrust_vertical_ff=tvff, lat_tilt_max_deg=tilt_lim,
-        ctrl_rate_hz=c_rate, servo_cmd_hz=servo_hz, gimbal_lpf_hz=lpf, latency_s=latency * 1e-3, eps_v=eps_v, eps_tilt_deg=eps_t, eps_lat=eps_l,
+        ctrl_rate_hz=c_rate, servo_cmd_hz=servo_hz, gimbal_lpf_hz=lpf, latency_s=latency * 1e-3,
+        sensor_noise_on=sensor_noise_on, gyro_noise_dps=gyro_noise, gyro_bias_dps=gyro_bias,
+        attitude_noise_deg=attitude_noise, velocity_noise_mps=velocity_noise,
+        eps_v=eps_v, eps_tilt_deg=eps_t, eps_lat=eps_l,
         checkpoints_m=cps, dt=float(dt), t_max=t_max, thrust_dead_s=t_dead, curve_extrap_deg=curve_ext,
         pos_gain=pos_gain, disturb_type=dist_type, disturb_t_after_ign=dist_t, disturb_mag=dist_mag,
         disturb_dur=dist_dur, disturb_az_deg=dist_az)
     if ang is not None:
         cfg.curve_angles_deg, cfg.curve_forces_n = ang, frc
+    validation_errors = lc.validate_config(cfg)
+    if validation_errors:
+        return None, " ".join(validation_errors)
     st.session_state["fit_note"] = fit_note
     return cfg, ""
 
@@ -202,7 +232,7 @@ rows = res["rows"]
 # ======================================================================= header + verdict
 st.title("Cold-gas hopper: descent trajectory simulation")
 st.caption(f"Run: **{res['label']}**  |  one-body 6-DOF, quaternion attitude, RK4 at {cfg.dt*1e3:.2f} ms  |  "
-           "ideal state feedback unless latency is set  |  placeholders are tagged in the sidebar")
+           f"{'sensor noise enabled' if cfg.sensor_noise_on else 'sensor noise disabled'}  |  placeholders are tagged in the sidebar")
 
 if td["soft"]:
     st.success(f"SOFT LANDING at t = {td['t']:.3f} s")
@@ -242,8 +272,10 @@ if sm["min_margin"] < 1.1:
     warn.append(f"Thrust margin is thin: available/needed dips to {sm['min_margin']:.2f}.")
 if sm["gimbal_sat_frac"] > 0.1:
     warn.append(f"Gimbal sits at its limit for {sm['gimbal_sat_frac']*100:.0f}% of the burn: attitude authority is the bottleneck.")
-if cfg.release_h > 2.0:
-    warn.append("Release above 2 m is beyond the VL53L0X range (sensor not final).")
+if cfg.thrust_tau < 0.2:
+    warn.append(f"Thrust-response caution: this run uses a {cfg.thrust_tau*1000:.0f} ms first-order lag, while later project test plots were described as rising over roughly 0.2–0.5 s. Reconcile this with raw thrust-stand logs before treating the landing result as hardware-predictive.")
+if not cfg.feed_limit_on:
+    warn.append("Feed-line losses are not being calculated: available thrust is assumed to reach the nozzle without hose/regulator/valve pressure-drop limitation.")
 for w in warn:
     st.warning(w)
 
@@ -259,12 +291,13 @@ def timeseries_figure():
     t_ign = sm["free_fall_s"]
     has_act = cfg.thrust_mode in ("physics", "curve")
     n_rows = 5 + (1 if has_act else 0) + 1
-    titles = ["Feet altitude (m)", "Speeds (m/s)", "Attitude (deg, deg/s)", "Thrust (N)", "Gimbal deflection (deg)"]
+    titles = ["Level-reference altitude and lowest-foot clearance (m)", "Speeds (m/s)", "Attitude (deg, deg/s)", "Thrust (N)", "Gimbal deflection (deg)"]
     if has_act:
         titles.append("Needle position (mm)" if cfg.thrust_mode == "physics" else "Throttle servo angle (deg)")
     titles.append("Lateral position, start = 0 (m)")
     fig = make_subplots(rows=n_rows, cols=1, shared_xaxes=True, vertical_spacing=0.035, subplot_titles=titles)
-    fig.add_trace(go.Scatter(x=t, y=series("h"), name="altitude", line=dict(color="#1f77b4")), 1, 1)
+    fig.add_trace(go.Scatter(x=t, y=series("h"), name="level-reference altitude", line=dict(color="#1f77b4")), 1, 1)
+    fig.add_trace(go.Scatter(x=t, y=series("clr"), name="lowest-foot clearance", line=dict(color="#ff7f0e", dash="dash")), 1, 1)
     fig.add_hline(y=cfg.ignition_h, line_dash="dot", line_color="gray", row=1, col=1)
     for cp in res["checkpoints"]:
         fig.add_trace(go.Scatter(x=[cp["t"]], y=[cp["checkpoint_m"]], mode="markers", marker=dict(size=9, color="#d62728"),
@@ -469,13 +502,13 @@ def checkpoint_table() -> pd.DataFrame:
 
 
 def timeseries_dataframe() -> pd.DataFrame:
-    keys = ["t", "phase", "h", "clr", "x", "y", "z", "vz", "vlat", "tilt", "w", "F_cmd", "F_act", "F_req", "dx", "dy", "needle_mm"]
+    keys = ["t", "phase", "h", "h_feet", "clr", "x", "y", "z", "vz", "vlat", "tilt", "w", "F_cmd", "F_act", "F_req", "dx", "dy", "needle_mm"]
     return pd.DataFrame([{k: r.get(k) for k in keys} for r in rows])
 
 
 # ======================================================================= tabs
-tab_anim, tab_ts, tab_cp, tab_cmp, tab_sw, tab_notes = st.tabs(
-    ["Trajectory animation", "Time histories", "Checkpoints and events", "Run comparison", "Parameter sweep", "Model notes"])
+tab_anim, tab_ts, tab_cp, tab_cmp, tab_sw, tab_mc, tab_flight, tab_notes = st.tabs(
+    ["Trajectory animation", "Time histories", "Checkpoints and events", "Run comparison", "Parameter sweep", "Monte Carlo", "Flight-data overlay", "Verification & notes"])
 
 with tab_anim:
     mode3d = st.radio("Animation", ["3D", "2D side view"], horizontal=True, key="v_mode")
@@ -494,8 +527,12 @@ with tab_anim:
 
 with tab_ts:
     st.plotly_chart(timeseries_figure(), **STRETCH)
-    st.download_button("Download time series (CSV)", timeseries_dataframe().to_csv(index=False).encode(),
+    d1, d2 = st.columns(2)
+    d1.download_button("Download time series (CSV)", timeseries_dataframe().to_csv(index=False).encode(),
                        file_name="descent_timeseries.csv", mime="text/csv")
+    config_json = json.dumps(cfg.to_dict(), indent=2, default=list)
+    d2.download_button("Export run configuration (JSON)", config_json.encode(),
+                       file_name="descent_config.json", mime="application/json")
 
 with tab_cp:
     st.subheader("Checkpoints (feet above ground)")
@@ -556,11 +593,179 @@ with tab_sw:
         f2.update_layout(height=320, xaxis_title=xcol, yaxis_title="touchdown speed (m/s)", margin=dict(l=10, r=10, t=10, b=10))
         st.plotly_chart(f2, **STRETCH)
 
+with tab_mc:
+    st.subheader("Monte Carlo robustness analysis")
+    st.caption("Randomized first-order parameter variations around the current run. Default uncertainty levels are illustrative, not measured hardware tolerances.")
+    mc1, mc2, mc3 = st.columns(3)
+    mc_n = mc1.number_input("Trials", min_value=5, max_value=100, value=20, step=5, key="mc_n")
+    mc_seed = mc2.number_input("Random seed", min_value=0, max_value=999999, value=42, step=1, key="mc_seed")
+    mc_thrust = mc3.slider("Thrust 1-sigma uncertainty (%)", 0, 20, 5, key="mc_thrust")
+    mc_mass = st.slider("Mass 1-sigma uncertainty (%)", 0, 15, 3, key="mc_mass")
+    mc_servo = st.slider("Servo-rate 1-sigma uncertainty (%)", 0, 20, 5, key="mc_servo")
+    mc_arm = st.slider("Effective TVC-arm uncertainty (%)", 0, 30, 10, key="mc_arm")
+    mc_lag = st.slider("Thrust time-constant uncertainty (%)", 0, 50, 20, key="mc_lag")
+    mc_tumble = st.slider("Tumble uncertainty (deg/s, 1-sigma)", 0.0, 10.0, float(max(0.5, 0.20 * abs(cfg.tumble_dps))), 0.5, key="mc_tumble")
+    mc_spin = st.slider("Axial-spin uncertainty (deg/s, 1-sigma)", 0.0, 10.0, 0.5, 0.5, key="mc_spin")
+    mc_latency = st.slider("Latency uncertainty (ms, 1-sigma)", 0.0, 20.0, 3.0, 0.5, key="mc_latency")
+    mc_cd = st.slider("Cd uncertainty (absolute, physics mode)", 0.0, 0.15, 0.03, 0.01, key="mc_cd")
+    if st.button("Run Monte Carlo", type="primary", key="run_mc"):
+        uncertainty = {"mass_rel": mc_mass / 100.0, "thrust_rel": mc_thrust / 100.0,
+                       "servo_derate_rel": mc_servo / 100.0, "tumble_abs_dps": mc_tumble,
+                       "spin_abs_dps": mc_spin, "latency_abs_s": mc_latency / 1000.0,
+                       "tvc_arm_rel": mc_arm / 100.0, "thrust_tau_rel": mc_lag / 100.0,
+                       "cd_abs": mc_cd}
+        try:
+            with st.spinner(f"Running {int(mc_n)} randomized simulations..."):
+                st.session_state.mc_result = lc.run_monte_carlo(cfg, int(mc_n), int(mc_seed), uncertainty)
+        except Exception as exc:
+            st.error(f"Monte Carlo failed: {exc}")
+    if "mc_result" in st.session_state:
+        mcr = st.session_state.mc_result
+        mca, mcb, mcc, mcd = st.columns(4)
+        ci_lo, ci_hi = mcr["success_ci95"]
+        mca.metric("Soft-landing rate", f"{mcr['success_rate']*100:.1f}%", f"95% Wilson CI: {ci_lo*100:.0f}–{ci_hi*100:.0f}%")
+        mcb.metric("Landing rate", f"{mcr['landing_rate']*100:.1f}%")
+        mcc.metric("95th percentile landing error", f"{mcr['radial_error_p95_m']:.3f} m")
+        mcd.metric("Worst landing error", f"{mcr['radial_error_max_m']:.3f} m")
+        mcdf = pd.DataFrame(mcr["records"])
+        st.dataframe(mcdf, hide_index=True, **STRETCH)
+        scatter = go.Figure()
+        landed_df = mcdf[mcdf["landed"]]
+        scatter.add_trace(go.Scatter(x=landed_df["x_m"], y=landed_df["y_m"], mode="markers",
+                                     marker=dict(size=9, color=landed_df["soft_landing"].map({True:"#16a34a",False:"#dc2626"})),
+                                     text=landed_df["soft_landing"].map({True:"Soft landing",False:"Landed; thresholds exceeded"}),
+                                     name="Touchdown locations"))
+        ellipse = mcr.get("landing_ellipse_95")
+        if ellipse:
+            theta = np.linspace(0.0, 2.0*np.pi, 181)
+            aa, bb, ang = ellipse["semi_major_m"], ellipse["semi_minor_m"], np.radians(ellipse["angle_deg"])
+            ex = aa*np.cos(theta); ey = bb*np.sin(theta)
+            xr = ellipse["center_x_m"] + ex*np.cos(ang) - ey*np.sin(ang)
+            yr = ellipse["center_y_m"] + ex*np.sin(ang) + ey*np.cos(ang)
+            scatter.add_trace(go.Scatter(x=xr, y=yr, mode="lines", name="95% Gaussian covariance ellipse",
+                                         line=dict(dash="dash", color="#1f77b4")))
+        scatter.add_trace(go.Scatter(x=[0], y=[0], mode="markers", marker=dict(size=13, color="black", symbol="x"), name="Target origin"))
+        scatter.update_layout(title="Touchdown dispersion (landed trials)", xaxis_title="x (m)", yaxis_title="y (m)",
+                              yaxis=dict(scaleanchor="x", scaleratio=1), height=420)
+        st.plotly_chart(scatter, **STRETCH)
+        st.download_button("Download Monte Carlo results (CSV)", mcdf.to_csv(index=False).encode(),
+                           file_name="monte_carlo_results.csv", mime="text/csv")
+        fc = mcr["failure_counts"]
+        st.caption(f"Failure counts (non-exclusive): no touchdown {fc['no_touchdown']}, vertical-speed limit {fc['vertical_speed']}, tilt limit {fc['tilt']}, lateral-speed limit {fc['lateral_speed']}. Tumble-axis azimuth is randomized across 3-D trials. Reproducible seed: {mcr['seed']}. p50 radial error: {mcr['radial_error_p50_m']:.3f} m. These probabilities are conditional on the selected uncertainty model and are not hardware reliability estimates until tolerances are measured.")
+
+with tab_flight:
+    st.subheader("Avionics flight-data overlay")
+    st.caption("Import a CSV, map its channels and compare measured signals with the current simulation. This stage is overlay and error analysis only; it never changes model parameters automatically.")
+    uploaded = st.file_uploader("Upload flight log (CSV)", type=["csv"], key="flight_log_csv")
+    if uploaded is not None:
+        try:
+            fdf = pd.read_csv(uploaded)
+            if fdf.empty or len(fdf.columns) < 2:
+                st.error("The CSV must contain a time column and at least one measurement column.")
+            else:
+                st.write(f"Loaded {len(fdf):,} rows and {len(fdf.columns)} columns.")
+                cols = list(fdf.columns)
+                time_col = st.selectbox("Time column", cols, key="flight_time_col")
+                tc1, tc2 = st.columns(2)
+                time_unit = tc1.selectbox("Time unit", ["seconds", "milliseconds"], key="flight_time_unit")
+                time_offset = tc2.number_input("Offset added to measured time (s)", value=0.0, step=0.01, format="%.3f", key="flight_time_offset")
+                time_scale = 1e-3 if time_unit == "milliseconds" else 1.0
+                t_meas_all = pd.to_numeric(fdf[time_col], errors="coerce").to_numpy(dtype=float) * time_scale + time_offset
+                channel_specs = [
+                    ("Level-reference altitude", "h", ["m", "cm", "mm"], {"m":1.0,"cm":0.01,"mm":0.001}),
+                    ("Lowest-foot clearance", "clr", ["m", "cm", "mm"], {"m":1.0,"cm":0.01,"mm":0.001}),
+                    ("Vertical velocity", "vz", ["m/s", "cm/s"], {"m/s":1.0,"cm/s":0.01}),
+                    ("Lateral speed", "vlat", ["m/s", "cm/s"], {"m/s":1.0,"cm/s":0.01}),
+                    ("Tilt", "tilt", ["deg", "rad"], {"deg":1.0,"rad":180.0/np.pi}),
+                    ("Angular-rate magnitude", "w", ["deg/s", "rad/s"], {"deg/s":1.0,"rad/s":180.0/np.pi}),
+                    ("Thrust", "F_act", ["N", "kN"], {"N":1.0,"kN":1000.0}),
+                    ("Gimbal X", "dx", ["deg", "rad"], {"deg":1.0,"rad":180.0/np.pi}),
+                    ("Gimbal Y", "dy", ["deg", "rad"], {"deg":1.0,"rad":180.0/np.pi}),
+                ]
+                mapping = []
+                st.markdown("**Channel mapping**")
+                for start in range(0, len(channel_specs), 2):
+                    pair = channel_specs[start:start+2]
+                    cc = st.columns(2)
+                    for j, (label, sim_key, units, factors) in enumerate(pair):
+                        with cc[j]:
+                            chosen = st.selectbox(f"{label} column", ["—"] + cols, key=f"flight_map_{sim_key}")
+                            unit = st.selectbox(f"{label} unit", units, key=f"flight_unit_{sim_key}")
+                            if chosen != "—":
+                                mapping.append((label, sim_key, chosen, unit, factors[unit]))
+                if mapping:
+                    sim_t = series("t")
+                    sim_rows = {key: series(key) for _, key, _, _, _ in mapping}
+                    fig_fd = make_subplots(rows=len(mapping), cols=1, shared_xaxes=True,
+                                           vertical_spacing=0.04, subplot_titles=[m[0] for m in mapping])
+                    metrics_fd = []
+                    for ridx, (label, sim_key, col_name, unit, factor) in enumerate(mapping, start=1):
+                        measured = pd.to_numeric(fdf[col_name], errors="coerce").to_numpy(dtype=float) * factor
+                        valid = np.isfinite(t_meas_all) & np.isfinite(measured)
+                        mt, mv = t_meas_all[valid], measured[valid]
+                        order = np.argsort(mt)
+                        mt, mv = mt[order], mv[order]
+                        # Collapse duplicate timestamps before interpolation.
+                        mt_unique, unique_idx = np.unique(mt, return_index=True)
+                        mv_unique = mv[unique_idx]
+                        inside = (mt_unique >= sim_t[0]) & (mt_unique <= sim_t[-1])
+                        mt_fit, mv_fit = mt_unique[inside], mv_unique[inside]
+                        if len(mt_fit) < 2:
+                            st.warning(f"{label}: fewer than two valid samples overlap the simulation time range.")
+                            continue
+                        predicted = np.interp(mt_fit, sim_t, sim_rows[sim_key])
+                        err = mv_fit - predicted
+                        rmse = float(np.sqrt(np.mean(err**2)))
+                        bias = float(np.mean(err))
+                        metrics_fd.append({"Channel":label,"Units":unit,"Samples":len(err),"RMSE":rmse,"Mean error":bias})
+                        fig_fd.add_trace(go.Scatter(x=sim_t, y=sim_rows[sim_key], name=f"Simulation — {label}",
+                                                    mode="lines"), row=ridx, col=1)
+                        fig_fd.add_trace(go.Scatter(x=mt_fit, y=mv_fit, name=f"Measured — {label}",
+                                                    mode="markers", marker=dict(size=4)), row=ridx, col=1)
+                    fig_fd.update_xaxes(title_text="Aligned time (s)", row=len(mapping), col=1)
+                    fig_fd.update_layout(height=max(320, 230*len(mapping)), hovermode="x unified",
+                                         margin=dict(l=10,r=10,t=35,b=10), legend=dict(orientation="h"))
+                    st.plotly_chart(fig_fd, **STRETCH)
+                    if metrics_fd:
+                        st.markdown("**Measured-versus-simulated error**")
+                        st.dataframe(pd.DataFrame(metrics_fd), hide_index=True, **STRETCH)
+                        st.download_button("Download overlay error metrics (CSV)", pd.DataFrame(metrics_fd).to_csv(index=False).encode(),
+                                           file_name="flight_overlay_metrics.csv", mime="text/csv")
+                else:
+                    st.info("Map at least one measurement channel to create an overlay.")
+                st.info("Altitude mapping note: the level-reference channel is not necessarily identical to a tilted laser's raw line-of-sight range; apply the sensor geometry/tilt correction before interpreting its RMSE. Before parameter fitting, verify sensor-axis signs, mounting orientation, units, sample timestamps, sensor lever arm and onboard filtering. A single flight generally cannot identify coupled parameters such as thrust versus mass or effective gimbal arm versus inertia. No automatic calibration is performed here.")
+        except Exception as exc:
+            st.error(f"Could not read or compare this flight log: {exc}")
+    else:
+        st.info("Upload an avionics CSV to begin. The expected format is flexible: choose the time and signal columns after upload.")
+
 with tab_notes:
+    st.subheader("Numerical verification")
+    st.caption("A dt versus dt/2 comparison is a basic convergence diagnostic. It does not replace independent validation against experimental data.")
+    if st.button("Run dt / dt÷2 convergence check", key="run_convergence"):
+        try:
+            with st.spinner("Running two integrations..."):
+                st.session_state.convergence = lc.numerical_convergence(cfg)
+        except Exception as exc:
+            st.error(f"Convergence check failed: {exc}")
+    if "convergence" in st.session_state:
+        cv = st.session_state.convergence
+        ca, cb, cc, cd = st.columns(4)
+        ca.metric("Touchdown time delta", f"{cv['time_delta_s']*1e3:.3f} ms")
+        cb.metric("Vertical speed delta", f"{cv['vertical_speed_delta_mps']:.4f} m/s")
+        cc.metric("Lateral speed delta", f"{cv['lateral_speed_delta_mps']:.4f} m/s")
+        cd.metric("Tilt delta", f"{cv['tilt_delta_deg']:.3f} deg")
+        st.write("Same landed classification:", cv["same_landed_state"], "| Same soft-landing classification:", cv["same_soft_landing"])
+    st.subheader("Model configuration checks")
+    config_errors = lc.validate_config(cfg)
+    if config_errors:
+        for msg in config_errors:
+            st.error(msg)
+    else:
+        st.success("Configuration passes structural validation.")
     st.markdown(f"""
 **Frames.** Body origin at the CoM; model axes x = Fusion X, y = -Fusion Z, z = Fusion Y (thrust axis, up).
-Altitude means *feet above ground* with the sensor zeroed while standing level, so CoM height = altitude + {lc.H_LEVEL:.3f} m.
-The run ends at the first real foot contact, found from the 8 CAD ball positions, so tilt makes contact happen earlier.
+Mission altitude is the *level-reference altitude* (CoM height minus {lc.H_LEVEL:.3f} m), matching the standing-level sensor zero. The separate lowest-foot clearance is calculated from the 8 CAD ball positions and is zero at first contact; a tilted vehicle can therefore touch down while the level-reference altitude is still positive.
 
 **Equations integrated** (RK4):  m a = R F_body + m g;  I w_dot + w x (I w) = r x F_body;  q_dot = 1/2 q (x) [0, w].
 F_body = F (tan dx, tan dy, 1)/norm;  r = (pivot offset, 0, effective arm).  Gimbal and thrust are rate-limited first-order actuators.
@@ -572,7 +777,9 @@ isentropic expansion to the fixed exit area, and a Summerfield separation limit;
 for thrust lag.  Height used is the tilt-corrected clearance of the lowest foot.  **Attitude:** PD (default) or sliding-mode on the tilt error, with the gimbal command low-passed and refreshed at the servo rate,
 plus a lateral-velocity loop and a feed-forward that tilts the body so the thrust vector stays vertical.
 
-**Known limits.** One-body model: the swinging nozzle mass is lumped into the effective TVC arm (tunable).  No aerodynamic drag, no hose force,
-ideal sensing unless latency is set, Cd and nozzle are interim, release tumble is unmeasured, and no behaviour after first contact is modelled.
-Free-fall check: simulated 0.6386 s and 6.264 m/s from 2 m of drop match the closed form.
+**Disturbance frames.** Force and torque disturbance azimuths are specified in the inertial horizontal plane; external torque is transformed into body coordinates before rigid-body rotational dynamics. Rate kicks are transformed into body-rate coordinates at application.
+
+**Known limits.** One-body model: the swinging nozzle mass is lumped into the effective TVC arm (tunable). The default inertia scaling assumes added mass has the same normalized distribution as the CAD assembly; this is not guaranteed for the unplaced mass budget. A custom measured inertia tensor can be entered instead. No aerodynamic drag, compressible feed-line pressure-drop model, hose force, estimator dynamics, structural flexibility, propellant slosh, contact dynamics or post-contact behaviour are modelled. The optional sensor model adds simplified white measurement noise and run-constant gyro bias; it is not a full IMU/estimator model. The 40 ms default thrust lag is a placeholder; the project conversation records later thrust-response plots rising over roughly 0.2–0.5 s, so this must be reconciled against raw thrust-stand logs before physical predictions are trusted. Cd, nozzle, servo derating and sensor tolerances are interim placeholders. Monte Carlo distributions are illustrative until replaced with measured tolerances.
+
+**Verification status.** The free-fall check (0.6386 s and 6.264 m/s from a 2 m drop) is an analytical sanity check. The dt/2 comparison is a numerical sensitivity diagnostic. Neither constitutes experimental validation. The pressure-fit mode is based on data reported over 1–3 bar gauge; predictions at 6–8 bar are extrapolations, not measured performance. The servo-angle thrust curve is only as reliable as the source plot and its test configuration. Experimental thrust, IMU, actuator and touchdown data are still required for digital-twin validation.
 """)

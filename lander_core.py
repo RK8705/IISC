@@ -91,7 +91,14 @@ class Config:
     # ---- geometry / inertia (one-body model) ----
     tvc_arm_m: float = 0.00654           # effective gimbal arm at 1.5 kg        [CAD, approx] see notes
     pivot_x_off_m: float = -0.00049      # pivot lateral offset from CoM         [CAD]
-    scale_inertia_with_mass: bool = True  # I = I_CAD * mass / M_CAD             [CAD]
+    scale_inertia_with_mass: bool = True  # assumes added mass has CAD-like distribution [PLACE]
+    use_custom_inertia: bool = False     # override the scaled-CAD inertia with measured values
+    inertia_xx: float = 0.0186           # kg m^2, approximate scaled CAD tensor at 1.5 kg
+    inertia_yy: float = 0.0190           # kg m^2
+    inertia_zz: float = 0.0120           # kg m^2
+    inertia_xy: float = 0.0              # kg m^2, product of inertia
+    inertia_xz: float = 0.00034          # kg m^2, product of inertia
+    inertia_yz: float = 0.0              # kg m^2, product of inertia
 
     # ---- controller ----
     ctrl: str = "PD"                     # "PD" | "SMC"
@@ -113,6 +120,14 @@ class Config:
     servo_cmd_hz: float = 50.0           # gimbal command refresh (hobby servo PWM is ~50 Hz)  [PLACE]
     gimbal_lpf_hz: float = 15.0          # low-pass on the gimbal command (0 = off)           [PLACE]
     latency_s: float = 0.0               # sensing latency (state fed to controller is this old)
+
+    # ---- sensor model (disabled by default; values are placeholders) ----
+    sensor_noise_on: bool = False
+    gyro_noise_dps: float = 0.15          # 1-sigma white gyro noise [PLACE]
+    gyro_bias_dps: float = 0.50           # 1-sigma run-constant gyro bias [PLACE]
+    attitude_noise_deg: float = 0.20      # 1-sigma small-angle attitude noise [PLACE]
+    velocity_noise_mps: float = 0.02      # 1-sigma velocity measurement noise [PLACE]
+    sensor_seed: int = 1234               # deterministic sensor noise seed
 
     # ---- thrust actuator extras ----
     thrust_dead_s: float = 0.0           # s, valve dead time between command and first thrust   [PLACE] measure from thrust-stand logs
@@ -142,6 +157,120 @@ class Config:
 
     def to_dict(self):
         return asdict(self)
+
+
+def inertia_tensor(c: Config) -> np.ndarray:
+    """Return the CoM inertia tensor in the right-handed model body frame.
+
+    The default mass scaling is an explicit approximation: it assumes any mass
+    added beyond the CAD assembly has the same normalized spatial distribution.
+    Prefer a measured/custom tensor once the complete flight article is weighed
+    and its mass properties are available.
+    """
+    if c.use_custom_inertia:
+        return np.array([[c.inertia_xx, c.inertia_xy, c.inertia_xz],
+                         [c.inertia_xy, c.inertia_yy, c.inertia_yz],
+                         [c.inertia_xz, c.inertia_yz, c.inertia_zz]], dtype=float)
+    scale = c.mass / M_CAD if c.scale_inertia_with_mass else 1.0
+    return I_CAD * scale
+
+
+def validate_config(c: Config) -> list[str]:
+    """Return configuration errors before integration; empty means structurally valid."""
+    errors = []
+    positive = {
+        "mass": c.mass, "release_h": c.release_h, "dt": c.dt, "t_max": c.t_max,
+        "ctrl_rate_hz": c.ctrl_rate_hz, "servo_cmd_hz": c.servo_cmd_hz,
+        "gimbal_tau": c.gimbal_tau, "thrust_tau": c.thrust_tau,
+        "servo_noload_dps": c.servo_noload_dps, "servo_derate": c.servo_derate,
+        "linkage_ratio": c.linkage_ratio, "tvc_arm_m": c.tvc_arm_m,
+        "eps_v": c.eps_v, "eps_lat": c.eps_lat,
+    }
+    for name, value in positive.items():
+        if not np.isfinite(value) or value <= 0:
+            errors.append(f"{name} must be finite and greater than zero.")
+    nonnegative = {
+        "latency_s": c.latency_s, "thrust_dead_s": c.thrust_dead_s,
+        "gimbal_lpf_hz": c.gimbal_lpf_hz, "pos_gain": c.pos_gain,
+        "lead_s": c.lead_s, "v_td": c.v_td, "h_min": c.h_min,
+        "a_prof": c.a_prof, "decel_margin": c.decel_margin,
+        "k_v": c.k_v, "pd_kp": c.pd_kp, "pd_kd": c.pd_kd,
+        "smc_lambda": c.smc_lambda, "smc_K": c.smc_K, "smc_phi": c.smc_phi,
+        "tumble_dps": c.tumble_dps, "disturb_t_after_ign": c.disturb_t_after_ign,
+        "disturb_mag": c.disturb_mag, "disturb_dur": c.disturb_dur,
+        "curve_extrap_deg": c.curve_extrap_deg,
+    }
+    for name, value in nonnegative.items():
+        if not np.isfinite(value) or value < 0:
+            errors.append(f"{name} must be finite and non-negative.")
+    if not np.isfinite(c.eps_tilt_deg) or c.eps_tilt_deg <= 0:
+        errors.append("eps_tilt_deg must be finite and greater than zero.")
+    if not np.isfinite(c.gimbal_max_deg) or c.gimbal_max_deg <= 0:
+        errors.append("gimbal_max_deg must be finite and greater than zero.")
+    if c.dt > 0 and c.ctrl_rate_hz > 0 and c.dt > 1.0 / c.ctrl_rate_hz:
+        errors.append("Time step dt must not exceed the controller update period.")
+    if c.dt > 0 and c.servo_cmd_hz > 0 and c.dt > 1.0 / c.servo_cmd_hz:
+        errors.append("Time step dt must not exceed the servo command period.")
+    if c.servo_cmd_hz > c.ctrl_rate_hz:
+        errors.append("Servo command refresh cannot exceed the controller update rate.")
+    if not np.isfinite(c.disturb_az_deg) or not np.isfinite(c.tumble_az_deg) or not np.isfinite(c.spin_dps) or not np.isfinite(c.init_tilt_deg):
+        errors.append("Initial attitude/rate and disturbance direction inputs must be finite.")
+    if not np.isfinite(c.ignition_h) or c.ignition_h < 0 or c.ignition_h >= c.release_h:
+        errors.append("Ignition height must be non-negative and below release height.")
+    if c.thrust_mode not in {"direct", "physics", "curve"}:
+        errors.append("thrust_mode must be direct, physics, or curve.")
+    if c.ctrl not in {"PD", "SMC"}:
+        errors.append("ctrl must be PD or SMC.")
+    if c.disturb_type not in {"none", "force pulse", "torque pulse", "rate kick"}:
+        errors.append("Unsupported disturbance type.")
+    if c.thrust_mode == "direct" and (not np.isfinite(c.f_max_direct) or c.f_max_direct <= 0):
+        errors.append("Direct-mode maximum thrust must be positive.")
+    if c.thrust_mode == "physics":
+        for name, value in (("p0_pa", c.p0_pa), ("t0_k", c.t0_k), ("gamma", c.gamma),
+                            ("r_gas", c.r_gas), ("cd", c.cd), ("throat_d_mm", c.throat_d_mm),
+                            ("exit_d_mm", c.exit_d_mm), ("needle_half_angle_deg", c.needle_half_angle_deg),
+                            ("needle_stroke_mm", c.needle_stroke_mm)):
+            if not np.isfinite(value) or value <= 0:
+                errors.append(f"{name} must be positive in physics thrust mode.")
+        if c.gamma <= 1:
+            errors.append("Specific heat ratio gamma must exceed 1.")
+        if not 0 < c.cd <= 1:
+            errors.append("Discharge coefficient Cd must be in (0, 1].")
+    if c.thrust_mode == "curve":
+        a, f = np.asarray(c.curve_angles_deg, float), np.asarray(c.curve_forces_n, float)
+        if len(a) < 2 or len(a) != len(f) or not np.all(np.isfinite(a)) or not np.all(np.isfinite(f)):
+            errors.append("Thrust curve needs at least two finite angle/force pairs of equal length.")
+        elif np.any(np.diff(a) <= 0) or np.any(np.diff(f) < 0) or np.any(f < 0):
+            errors.append("Thrust curve angles must increase strictly and forces must be non-negative and non-decreasing.")
+    inertia_values = (c.inertia_xx, c.inertia_yy, c.inertia_zz,
+                      c.inertia_xy, c.inertia_xz, c.inertia_yz)
+    if c.use_custom_inertia and not np.all(np.isfinite(inertia_values)):
+        errors.append("All custom inertia tensor components must be finite.")
+    if c.mass > 0:
+        I = inertia_tensor(c)
+        if not np.all(np.isfinite(I)) or not np.allclose(I, I.T, atol=1e-12) or np.min(np.linalg.eigvalsh(I)) <= 0:
+            errors.append("Vehicle inertia tensor must be finite, symmetric and positive definite.")
+    if c.dt > 0 and c.t_max > 0 and int(c.t_max / c.dt) > 5_000_000:
+        errors.append("Requested integration exceeds 5 million steps; increase dt or reduce t_max.")
+    if c.gimbal_max_deg <= 0 or c.lat_tilt_max_deg < 0 or c.lat_tilt_max_deg >= 89:
+        errors.append("Gimbal/command tilt limits are outside a physically usable range.")
+    for name, value in (("gyro_noise_dps", c.gyro_noise_dps), ("gyro_bias_dps", c.gyro_bias_dps),
+                        ("attitude_noise_deg", c.attitude_noise_deg), ("velocity_noise_mps", c.velocity_noise_mps)):
+        if not np.isfinite(value) or value < 0:
+            errors.append(f"{name} must be finite and non-negative.")
+    if c.thrust_mode == "physics" and c.p0_pa <= P_AMB:
+        errors.append("Chamber stagnation pressure must exceed ambient pressure in physics mode.")
+    if c.thrust_mode == "physics" and c.exit_d_mm <= c.throat_d_mm:
+        errors.append("For the current C-D nozzle model, exit diameter must exceed throat diameter.")
+    if c.thrust_mode == "physics" and (not np.isfinite(c.needle_slew_mm_s) or c.needle_slew_mm_s <= 0):
+        errors.append("Needle slew rate must be finite and positive in physics mode.")
+    if not 0 < c.servo_derate <= 1:
+        errors.append("Servo loaded/no-load derating must be in (0, 1].")
+    if c.feed_limit_on and (not np.isfinite(c.feed_limit_kgs) or c.feed_limit_kgs <= 0):
+        errors.append("Feed-line mass-flow limit must be positive when enabled.")
+    if c.checkpoints_m and any((not np.isfinite(h) or h < 0 or h > c.release_h) for h in c.checkpoints_m):
+        errors.append("Checkpoint heights must be finite and between ground and release height.")
+    return errors
 
 
 # ------------------------------------------------------------------ small helpers
@@ -239,8 +368,11 @@ IDX_DX, IDX_DY, IDX_ACT = 13, 14, 15
 
 
 def simulate(c: Config) -> dict:
+    errors = validate_config(c)
+    if errors:
+        raise ValueError("Invalid simulation configuration: " + " ".join(errors))
     m = c.mass
-    I = I_CAD * (m / M_CAD) if c.scale_inertia_with_mass else I_CAD.copy()
+    I = inertia_tensor(c)
     Iinv = np.linalg.inv(I)
     direct = c.thrust_mode == "direct"
     curve = c.thrust_mode == "curve"
@@ -308,7 +440,9 @@ def simulate(c: Config) -> dict:
             acc = np.array([0.0, 0.0, -G])
             tau = np.zeros(3)
         acc = acc + dist[0] / m              # external disturbance force (world frame)
-        tau = tau + dist[1]                  # external disturbance torque (body frame)
+        # Disturbance azimuth is defined in the inertial horizontal plane; convert
+        # the externally specified torque into body coordinates before Euler dynamics.
+        tau = tau + Rm.T @ dist[1]
         wdot = Iinv @ (tau - np.cross(w, I @ w))
         qdot = 0.5 * quat_mul(q, np.array([0.0, w[0], w[1], w[2]]))
         ddx = np.clip((cmd[0] - dx) / c.gimbal_tau, -grate, grate)
@@ -419,20 +553,24 @@ def simulate(c: Config) -> dict:
     touched = False
     y_end, t_end = y.copy(), 0.0
     act_q = deque()                       # (time, command) history for the valve dead time
+    sensor_rng = np.random.default_rng(c.sensor_seed)
+    gyro_bias = np.radians(sensor_rng.normal(0.0, c.gyro_bias_dps, size=3)) if c.sensor_noise_on else np.zeros(3)
     dist_logged = False
     kick_done = False
 
     def metrics(yy, tt, F_cmd_now):
         Rm = quat_to_R(yy[IDX_Q])
         zb = Rm[:, 2]
-        h = yy[2] - H_LEVEL
+        h_level_reference = yy[2] - H_LEVEL
+        h_feet = clearance(yy)  # true lowest-foot clearance, including attitude and foot geometry
+        h = h_level_reference  # sensor-equivalent altitude, zeroed while standing level
         vd = max(-yy[5], 0.0)
         F_act = thrust_of(yy[IDX_ACT]) if phase == "BURN" else 0.0
         return dict(
-            t=tt, h=h, vz=yy[5], vlat=float(np.hypot(yy[3], yy[4])),
+            t=tt, h=h, h_level_reference=h_level_reference, h_feet=h_feet, vz=yy[5], vlat=float(np.hypot(yy[3], yy[4])),
             tilt=float(np.degrees(np.arccos(np.clip(zb[2], -1, 1)))),
             w=float(np.degrees(np.linalg.norm(yy[IDX_W]))),
-            F_req=m * (G + vd**2 / (2 * max(h, c.h_min))),
+            F_req=m * (G + vd**2 / (2 * max(h_feet, c.h_min, 1e-3))),
             F_cmd=F_cmd_now, F_act=F_act, F_avail=f_avail,
             dx=float(np.degrees(yy[IDX_DX])), dy=float(np.degrees(yy[IDX_DY])),
             needle_mm=(float(yy[IDX_ACT] * 1e3) if not (direct or curve) else None),
@@ -471,6 +609,11 @@ def simulate(c: Config) -> dict:
             if prev_clr > 0.0 >= clr:
                 f = prev_clr / max(prev_clr - clr, 1e-12)
                 y_end = prev_y + f * (y - prev_y)
+                qn = np.linalg.norm(y_end[IDX_Q])
+                if qn > 1e-12:
+                    y_end[IDX_Q] /= qn
+                else:
+                    y_end[IDX_Q] = prev_y[IDX_Q] / max(np.linalg.norm(prev_y[IDX_Q]), 1e-12)
                 t_end = t - dt + f * dt
                 touched = True
                 break
@@ -478,7 +621,17 @@ def simulate(c: Config) -> dict:
         # controller update
         if phase == "BURN":
             if (i % ctrl_div) == 0:
-                ym = hist[max(0, i - lag_steps)]
+                ym = hist[max(0, i - lag_steps)].copy()
+                if c.sensor_noise_on:
+                    # Measurement noise is applied at the controller/sensor update rate.
+                    ym[IDX_V] += sensor_rng.normal(0.0, c.velocity_noise_mps, size=3)
+                    ym[IDX_W] += gyro_bias + np.radians(sensor_rng.normal(0.0, c.gyro_noise_dps, size=3))
+                    rotvec = np.radians(sensor_rng.normal(0.0, c.attitude_noise_deg, size=3))
+                    angle = float(np.linalg.norm(rotvec))
+                    if angle > 1e-15:
+                        q_noise = quat_from_axis_angle(rotvec / angle, angle)
+                        ym[IDX_Q] = quat_mul(ym[IDX_Q], q_noise)
+                        ym[IDX_Q] /= max(np.linalg.norm(ym[IDX_Q]), 1e-12)
                 dxc, dyc, actc, F_cmd = control(ym, thrust_of(y[IDX_ACT]))
                 g_filt = g_filt + lpf_a * (np.array([dxc, dyc]) - g_filt)
                 if t + 1e-9 >= next_servo_t:            # servo only sees a new command at its own refresh rate
@@ -515,14 +668,16 @@ def simulate(c: Config) -> dict:
             dvec = np.array([np.cos(azd), np.sin(azd), 0.0])
             if c.disturb_type == "rate kick":
                 if (not kick_done) and t >= t0d:
-                    y[IDX_W] = y[IDX_W] + np.radians(c.disturb_mag) * dvec
+                    Rm_kick = quat_to_R(y[IDX_Q])
+                    # Rate kick azimuth is specified in the horizontal/world frame.
+                    y[IDX_W] = y[IDX_W] + Rm_kick.T @ (np.radians(c.disturb_mag) * dvec)
                     kick_done = True
                     events.append((t, f"Disturbance: rate kick {c.disturb_mag:.1f} deg/s"))
             elif t0d <= t < t0d + c.disturb_dur:
                 if c.disturb_type == "force pulse":
                     dist = (c.disturb_mag * dvec, np.zeros(3))
                 elif c.disturb_type == "torque pulse":
-                    dist = (np.zeros(3), c.disturb_mag * dvec)
+                    dist = (np.zeros(3), c.disturb_mag * dvec)  # inertial-frame torque vector
                 if not dist_logged:
                     unit = "N" if c.disturb_type == "force pulse" else "N*m"
                     events.append((t, f"Disturbance: {c.disturb_type} {c.disturb_mag:.2f} {unit} for {c.disturb_dur:.3f} s"))
@@ -548,7 +703,9 @@ def simulate(c: Config) -> dict:
     # touchdown summary
     td = dict(
         landed=touched, t=t_end, vz=mm_end["vz"], vlat=mm_end["vlat"], tilt=mm_end["tilt"], w=mm_end["w"],
-        h_sensor=mm_end["h"], x=float(y_end[0]), y=float(y_end[1]),
+        h_sensor=mm_end["h_level_reference"], h_feet=float(max(0.0, mm_end["h_feet"])),
+        x=float(y_end[0]), y=float(y_end[1]),
+        radial_error=float(np.hypot(y_end[0], y_end[1])),
     )
     td["pass_v"] = abs(td["vz"]) <= c.eps_v
     td["pass_tilt"] = td["tilt"] <= c.eps_tilt_deg
@@ -626,6 +783,8 @@ def _run_summary_row(res: dict, label: str = "") -> dict:
         row[f"Freq@{k}"] = round(cp["F_req"], 1)
         row[f"margin@{k}"] = round(cp["F_avail"] / cp["F_req"], 2) if cp["F_req"] > 0 else None
     row.update({"td_vz": round(td["vz"], 3), "td_lat": round(td["vlat"], 3), "td_tilt": round(td["tilt"], 1),
+                "td_x_m": round(td["x"], 4), "td_y_m": round(td["y"], 4),
+                "td_radial_error_m": round(td["radial_error"], 4),
                 "result": "SOFT" if td["soft"] else ("HARD" if td["landed"] else "NO LANDING")})
     return row
 
@@ -638,3 +797,122 @@ if __name__ == "__main__":
     for t, s in res["events"]:
         print(f"  t={t:6.3f}s  {s}")
     print(res["summary"])
+
+
+def run_monte_carlo(c: Config, n_runs: int = 30, seed: int = 42, uncertainty: dict | None = None) -> dict:
+    """Reproducible first-order uncertainty study around a nominal configuration.
+
+    Defaults are illustrative engineering perturbations, NOT measured tolerances.
+    Relative values are 1-sigma fractions; tumble, spin, latency and Cd use
+    absolute units. Tumble-axis azimuth is randomized to exercise 3-D release cases.
+    """
+    if not 1 <= int(n_runs) <= 500:
+        raise ValueError("n_runs must be between 1 and 500.")
+    errors = validate_config(c)
+    if errors:
+        raise ValueError("Invalid nominal configuration: " + " ".join(errors))
+    u = {"mass_rel": 0.03, "thrust_rel": 0.05, "servo_derate_rel": 0.05,
+         "tumble_abs_dps": max(0.5, 0.20 * abs(c.tumble_dps)), "spin_abs_dps": 0.5,
+         "latency_abs_s": 0.003, "tvc_arm_rel": 0.10,
+         "thrust_tau_rel": 0.20, "cd_abs": 0.03}
+    if uncertainty:
+        u.update(uncertainty)
+    if any((not np.isfinite(v) or v < 0) for v in u.values()):
+        raise ValueError("Uncertainty levels must be finite and non-negative.")
+    rng = np.random.default_rng(seed)
+    records = []
+    for k in range(int(n_runs)):
+        mass = max(0.05, rng.normal(c.mass, c.mass * u["mass_rel"]))
+        thrust_scale = max(0.05, rng.normal(1.0, u["thrust_rel"]))
+        kw = c.to_dict()
+        kw["mass"] = mass
+        kw["servo_derate"] = float(np.clip(rng.normal(c.servo_derate, c.servo_derate * u["servo_derate_rel"]), 0.05, 1.0))
+        kw["tumble_dps"] = max(0.0, rng.normal(c.tumble_dps, u["tumble_abs_dps"]))
+        kw["tumble_az_deg"] = float(rng.uniform(0.0, 360.0))
+        kw["spin_dps"] = rng.normal(c.spin_dps, u["spin_abs_dps"])
+        kw["latency_s"] = max(0.0, rng.normal(c.latency_s, u["latency_abs_s"]))
+        kw["tvc_arm_m"] = max(1e-5, rng.normal(c.tvc_arm_m, c.tvc_arm_m * u["tvc_arm_rel"]))
+        kw["thrust_tau"] = max(1e-4, rng.normal(c.thrust_tau, c.thrust_tau * u["thrust_tau_rel"]))
+        kw["sensor_seed"] = int(rng.integers(0, 2**31 - 1))
+        if c.thrust_mode == "direct":
+            kw["f_max_direct"] = c.f_max_direct * thrust_scale
+        elif c.thrust_mode == "curve":
+            kw["curve_forces_n"] = tuple(float(v * thrust_scale) for v in c.curve_forces_n)
+        else:
+            # Chamber pressure is a first-order proxy for supply/thrust uncertainty.
+            kw["p0_pa"] = c.p0_pa * thrust_scale
+            kw["cd"] = float(np.clip(rng.normal(c.cd, u["cd_abs"]), 0.05, 1.0))
+        sample = Config(**kw)
+        result = simulate(sample)
+        td, sm = result["touchdown"], result["summary"]
+        records.append({
+            "run": k + 1, "soft_landing": bool(td["soft"]), "landed": bool(td["landed"]),
+            "pass_vertical": bool(td["pass_v"]), "pass_tilt": bool(td["pass_tilt"]),
+            "pass_lateral": bool(td["pass_lat"]),
+            "touchdown_time_s": float(td["t"]), "vertical_speed_mps": float(td["vz"]),
+            "lateral_speed_mps": float(td["vlat"]), "tilt_deg": float(td["tilt"]),
+            "x_m": float(td["x"]), "y_m": float(td["y"]), "radial_error_m": float(td["radial_error"]),
+            "peak_thrust_N": float(sm["peak_thrust"]), "min_thrust_margin": float(sm["min_margin"]),
+            "sample_mass_kg": mass, "thrust_scale": thrust_scale,
+            "sample_tumble_dps": kw["tumble_dps"], "sample_tumble_axis_deg": kw["tumble_az_deg"],
+            "sample_spin_dps": kw["spin_dps"], "sample_tvc_arm_mm": kw["tvc_arm_m"] * 1e3,
+            "sample_thrust_tau_s": kw["thrust_tau"], "sample_latency_ms": kw["latency_s"] * 1e3,
+            "sample_cd": kw["cd"] if c.thrust_mode == "physics" else None,
+        })
+    success = np.array([r["soft_landing"] for r in records], dtype=bool)
+    radial = np.array([r["radial_error_m"] for r in records], dtype=float)
+    # Wilson score interval is more informative than a bare percentage for small samples.
+    n = int(n_runs)
+    z = 1.959963984540054
+    phat = float(success.mean())
+    denom = 1.0 + z*z/n
+    center = (phat + z*z/(2*n)) / denom
+    half = z * np.sqrt(phat*(1-phat)/n + z*z/(4*n*n)) / denom
+    landed_xy = np.array([[r["x_m"], r["y_m"]] for r in records if r["landed"]], dtype=float)
+    ellipse = None
+    if len(landed_xy) >= 2:
+        cov = np.cov(landed_xy.T)
+        vals, vecs = np.linalg.eigh(cov)
+        vals = np.maximum(vals, 0.0)
+        order = np.argsort(vals)[::-1]
+        vals, vecs = vals[order], vecs[:, order]
+        # 95% two-dimensional Gaussian covariance contour: chi-square(2) = 5.991.
+        ellipse = {"center_x_m": float(landed_xy[:, 0].mean()),
+                   "center_y_m": float(landed_xy[:, 1].mean()),
+                   "semi_major_m": float(np.sqrt(5.991 * vals[0])),
+                   "semi_minor_m": float(np.sqrt(5.991 * vals[1])),
+                   "angle_deg": float(np.degrees(np.arctan2(vecs[1, 0], vecs[0, 0])))}
+    failure_counts = {
+        "no_touchdown": int(sum(not r["landed"] for r in records)),
+        "vertical_speed": int(sum(r["landed"] and not r["pass_vertical"] for r in records)),
+        "tilt": int(sum(r["landed"] and not r["pass_tilt"] for r in records)),
+        "lateral_speed": int(sum(r["landed"] and not r["pass_lateral"] for r in records)),
+    }
+    return {"records": records, "n_runs": int(n_runs), "seed": int(seed),
+            "success_rate": phat, "success_ci95": (float(max(0.0, center-half)), float(min(1.0, center+half))),
+            "landing_rate": float(np.mean([r["landed"] for r in records])),
+            "radial_error_p50_m": float(np.percentile(radial, 50)),
+            "radial_error_p95_m": float(np.percentile(radial, 95)),
+            "radial_error_max_m": float(np.max(radial)),
+            "landing_ellipse_95": ellipse, "failure_counts": failure_counts,
+            "uncertainty": u}
+
+
+def numerical_convergence(c: Config) -> dict:
+    """Compare nominal dt with dt/2; this is a diagnostic, not a proof of accuracy."""
+    # Disable stochastic measurement noise so the difference isolates integration
+    # and controller time-grid effects rather than a different noise realization.
+    deterministic_cfg = replace(c, sensor_noise_on=False)
+    coarse = simulate(deterministic_cfg)
+    fine_cfg = replace(deterministic_cfg, dt=c.dt / 2.0)
+    fine = simulate(fine_cfg)
+    a, b = coarse["touchdown"], fine["touchdown"]
+    return {"coarse_dt_s": c.dt, "fine_dt_s": fine_cfg.dt,
+            "time_delta_s": abs(float(a["t"]) - float(b["t"])),
+            "vertical_speed_delta_mps": abs(float(a["vz"]) - float(b["vz"])),
+            "lateral_speed_delta_mps": abs(float(a["vlat"]) - float(b["vlat"])),
+            "tilt_delta_deg": abs(float(a["tilt"]) - float(b["tilt"])),
+            "same_landed_state": bool(a["landed"] == b["landed"]),
+            "same_soft_landing": bool(a["soft"] == b["soft"]),
+            "coarse_quaternion_norm_error": abs(float(np.linalg.norm(coarse["rows"][-1]["q"])) - 1.0),
+            "fine_quaternion_norm_error": abs(float(np.linalg.norm(fine["rows"][-1]["q"])) - 1.0)}
