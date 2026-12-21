@@ -44,10 +44,20 @@ with st.sidebar.form("params"):
         init_tilt = st.number_input("Initial tilt (deg)", 0.0, 30.0, D.init_tilt_deg, 0.5, key="p_itilt")
 
     with st.expander("Thrust", expanded=True):
-        mode = st.selectbox("Thrust mode", ["direct", "physics"], index=0, key="p_mode",
-                            help="direct: you set the maximum thrust.  physics: thrust comes from chamber pressure, "
-                                 "throat size and needle position through the nozzle equations.")
+        mode_ui = st.selectbox("Thrust mode", ["direct", "physics", "curve", "pressure fit"], index=0, key="p_mode",
+                               help="direct: you set the maximum thrust.  physics: nozzle equations.  "
+                                    "curve: your measured servo-angle vs thrust table.  "
+                                    "pressure fit: maximum thrust from your measured fit F = 5.41 P - 2.47 (P in bar gauge).")
         f_max = st.number_input("Max thrust, direct mode (N)  [USER redesign target]", 5.0, 120.0, D.f_max_direct, 1.0, key="p_fmax")
+        sup_p = st.number_input("Supply pressure, gauge (bar)  [pressure fit]", 0.5, 12.0, 7.0, 0.5, key="p_supp",
+                                help="Measured 1 to 3 bar only. Above 3 bar the fit is an extrapolation.")
+        sup_band = st.selectbox("Fit band  [pressure fit]", ["nominal", "lower 95% (approx.)", "upper 95% (approx.)"], key="p_band",
+                                help="Band half-width read off the plot: about 0.75 N up to 3 bar, then growing about 0.64 N per bar.")
+        st.caption("Measured servo angle vs thrust table  [curve mode]")
+        curve_df = st.data_editor(pd.DataFrame({"servo angle (deg)": list(D.curve_angles_deg), "thrust (N)": list(D.curve_forces_n)}),
+                                  num_rows="dynamic", key="p_curve_df", hide_index=True, **STRETCH)
+        curve_ext = st.number_input("Extrapolate beyond the last angle by (deg)  [curve]", 0.0, 60.0, 0.0, 1.0, key="p_cext",
+                                    help="0 = clamp at the last measured point (30 deg, 21.3 N).")
         feed_on = st.checkbox("Limit thrust by feed-line mass flow", value=D.feed_limit_on, key="p_feed_on",
                               help="At 40 N the nozzle needs 0.079 kg/s (about 3,900 L/min of free air).")
         feed_lim = st.number_input("Feed-line limit (kg/s)  [PLACE]", 0.005, 0.3, D.feed_limit_kgs, 0.005, format="%.3f", key="p_feed")
@@ -67,6 +77,8 @@ with st.sidebar.form("params"):
         link = st.number_input("Linkage ratio (nozzle deg per servo deg)  [PLACE]", 0.2, 3.0, D.linkage_ratio, 0.05, key="p_link")
         g_tau = st.number_input("Gimbal position lag (s)  [PLACE]", 0.002, 0.2, D.gimbal_tau, 0.002, format="%.3f", key="p_gtau")
         t_tau = st.number_input("Thrust (valve/needle) lag (s)  [PLACE]", 0.002, 0.3, D.thrust_tau, 0.002, format="%.3f", key="p_ttau")
+        t_dead = st.number_input("Valve dead time (s)  [PLACE]", 0.0, 1.0, D.thrust_dead_s, 0.01, key="p_dead",
+                                 help="Delay between the thrust command and any thrust. Measure it from the thrust-stand logs.")
         n_slew = st.number_input("Needle speed limit (mm/s), physics mode  [PLACE]", 20.0, 2000.0, D.needle_slew_mm_s, 10.0, key="p_nslew")
 
     with st.expander("Vehicle geometry (one-body model)"):
@@ -98,6 +110,16 @@ with st.sidebar.form("params"):
                               help="Smooths the command so the servo does not buzz. 15 Hz removes most of the jitter at 50 Hz refresh.")
         latency = st.number_input("Sensing latency (ms)  [sensor not final]", 0.0, 200.0, D.latency_s * 1e3, 1.0, key="p_lat_ms")
 
+    with st.expander("Disturbance and position hold"):
+        dist_type = st.selectbox("Disturbance", ["none", "force pulse", "torque pulse", "rate kick"], key="p_dtype",
+                                 help="Applied after ignition. force: N along the chosen direction. torque: N*m about the chosen axis. rate kick: deg/s added to the body rate.")
+        dist_t = st.number_input("Time after ignition (s)", 0.0, 1.5, D.disturb_t_after_ign, 0.05, key="p_dt0")
+        dist_mag = st.number_input("Magnitude (N, N*m or deg/s, by type)", 0.0, 200.0, D.disturb_mag, 0.5, key="p_dmag")
+        dist_dur = st.number_input("Pulse duration (s)", 0.005, 0.5, D.disturb_dur, 0.005, format="%.3f", key="p_ddur")
+        dist_az = st.number_input("Direction in the horizontal plane (deg, 0 = +x)", 0.0, 360.0, D.disturb_az_deg, 15.0, key="p_daz")
+        pos_gain = st.number_input("Position-hold gain (rad of tilt per m)", 0.0, 3.0, D.pos_gain, 0.05, key="p_pgain",
+                                   help="Tilts the thrust back toward x = y = 0. 0 = no position hold.")
+
     with st.expander("Checkpoints and pass/fail"):
         cp_text = st.text_input("Checkpoint heights above feet (m, comma separated)", "1.5, 1.0, 0.5, 0.1", key="p_cp")
         eps_v = st.number_input("Max touchdown vertical speed (m/s)", 0.01, 2.0, D.eps_v, 0.01, key="p_ev")
@@ -118,9 +140,24 @@ def build_config() -> tuple[Config | None, str]:
         return None, "Checkpoint list must be numbers separated by commas."
     if ignition_h >= release_h:
         return None, "Ignition height must be below the release height."
+    mode, f_max_eff, fit_note = mode_ui, f_max, ""
+    if mode_ui == "pressure fit":
+        nominal = 5.41 * sup_p - 2.47
+        hw = 0.75 if sup_p <= 3.0 else 0.75 + 0.64 * (sup_p - 3.0)
+        f_max_eff = max(1.0, nominal + {"nominal": 0.0, "lower 95% (approx.)": -hw, "upper 95% (approx.)": hw}[sup_band])
+        mode = "direct"
+        fit_note = (f"Pressure fit: {sup_p:.1f} bar gauge gives {nominal:.1f} N nominal (band about +/-{hw:.1f} N), "
+                    f"using {f_max_eff:.1f} N ({sup_band})" + ("; extrapolated beyond 3 bar" if sup_p > 3.0 else ""))
+    ang = frc = None
+    cdf = curve_df.dropna().sort_values(curve_df.columns[0])
+    if mode_ui == "curve":
+        if len(cdf) < 2 or cdf.iloc[:, 0].nunique() < 2:
+            return None, "The servo-angle table needs at least two different angles."
+    if len(cdf) >= 2:
+        ang, frc = tuple(float(v) for v in cdf.iloc[:, 0]), tuple(float(v) for v in cdf.iloc[:, 1])
     cfg = Config(
         mass=mass, release_h=release_h, ignition_h=ignition_h, tumble_dps=tumble, tumble_az_deg=tumble_az,
-        spin_dps=spin, init_tilt_deg=init_tilt, thrust_mode=mode, f_max_direct=f_max, feed_limit_on=feed_on,
+        spin_dps=spin, init_tilt_deg=init_tilt, thrust_mode=mode, f_max_direct=f_max_eff, feed_limit_on=feed_on,
         feed_limit_kgs=feed_lim, p0_pa=p0_bar * 1e5, cd=cd, throat_d_mm=throat, exit_d_mm=exit_d,
         needle_half_angle_deg=n_ang, needle_stroke_mm=stroke, gimbal_max_deg=g_max, servo_noload_dps=sv_nl,
         servo_derate=sv_dr, linkage_ratio=link, gimbal_tau=g_tau, thrust_tau=t_tau, needle_slew_mm_s=n_slew,
@@ -128,7 +165,12 @@ def build_config() -> tuple[Config | None, str]:
         smc_lambda=lam, smc_K=Ksw, smc_phi=phi, pd_kp=kp, pd_kd=kd, k_v=kv, lead_s=lead, v_td=v_td,
         a_prof=a_prof, decel_margin=dmargin, lat_gain=lat_gain, thrust_vertical_ff=tvff, lat_tilt_max_deg=tilt_lim,
         ctrl_rate_hz=c_rate, servo_cmd_hz=servo_hz, gimbal_lpf_hz=lpf, latency_s=latency * 1e-3, eps_v=eps_v, eps_tilt_deg=eps_t, eps_lat=eps_l,
-        checkpoints_m=cps, dt=float(dt), t_max=t_max)
+        checkpoints_m=cps, dt=float(dt), t_max=t_max, thrust_dead_s=t_dead, curve_extrap_deg=curve_ext,
+        pos_gain=pos_gain, disturb_type=dist_type, disturb_t_after_ign=dist_t, disturb_mag=dist_mag,
+        disturb_dur=dist_dur, disturb_az_deg=dist_az)
+    if ang is not None:
+        cfg.curve_angles_deg, cfg.curve_forces_n = ang, frc
+    st.session_state["fit_note"] = fit_note
     return cfg, ""
 
 
@@ -182,6 +224,19 @@ if sm["ignition"] is not None:
     ig = sm["ignition"]
     st.caption(f"At ignition ({cfg.ignition_h:.2f} m): speed {abs(ig['vz']):.2f} m/s, tilt {ig['tilt']:.1f} deg, "
                f"rate {ig['w']:.1f} deg/s, thrust needed to stop {ig['F_req']:.1f} N.")
+if st.session_state.get("fit_note"):
+    st.caption(st.session_state["fit_note"])
+dm = sm.get("disturb")
+if dm:
+    st.subheader("Disturbance recovery (compared with the same run without the disturbance)")
+    d1, d2, d3, d4 = st.columns(4)
+    d1.metric("Peak tilt excursion", f"{dm['peak_tilt_dev']:.1f} deg")
+    d2.metric("Peak lateral displacement", f"{dm['peak_pos_dev']:.2f} m")
+    d3.metric("Tilt back to normal after", "not before touchdown" if dm["tilt_recovery_s"] is None else f"{dm['tilt_recovery_s']:.2f} s")
+    d4.metric("Final position error from start (x, y = 0)", f"{dm['final_pos_err']:.3f} m", f"undisturbed {dm['base_final_pos_err']:.3f} m", delta_color="off")
+    st.caption(f"{dm['type']} at t = {dm['t0']:.2f} s. Recovery means the tilt is within {dm['tol']:.1f} deg of the undisturbed run.")
+elif cfg.disturb_type != "none":
+    st.caption("The disturbance would arrive after touchdown or before ignition, so nothing was applied.")
 warn = []
 if sm["min_margin"] < 1.1:
     warn.append(f"Thrust margin is thin: available/needed dips to {sm['min_margin']:.2f}.")
@@ -202,10 +257,12 @@ def timeseries_figure():
     t = series("t")
     ph = np.array([r["phase"] for r in rows])
     t_ign = sm["free_fall_s"]
-    n_rows = 6 if cfg.thrust_mode == "physics" else 5
+    has_act = cfg.thrust_mode in ("physics", "curve")
+    n_rows = 5 + (1 if has_act else 0) + 1
     titles = ["Feet altitude (m)", "Speeds (m/s)", "Attitude (deg, deg/s)", "Thrust (N)", "Gimbal deflection (deg)"]
-    if n_rows == 6:
-        titles.append("Needle position (mm)")
+    if has_act:
+        titles.append("Needle position (mm)" if cfg.thrust_mode == "physics" else "Throttle servo angle (deg)")
+    titles.append("Lateral position, start = 0 (m)")
     fig = make_subplots(rows=n_rows, cols=1, shared_xaxes=True, vertical_spacing=0.035, subplot_titles=titles)
     fig.add_trace(go.Scatter(x=t, y=series("h"), name="altitude", line=dict(color="#1f77b4")), 1, 1)
     fig.add_hline(y=cfg.ignition_h, line_dash="dot", line_color="gray", row=1, col=1)
@@ -228,9 +285,15 @@ def timeseries_figure():
     fig.add_trace(go.Scatter(x=t, y=series("dy"), name="gimbal y", line=dict(color="#17becf")), 5, 1)
     for s_ in (cfg.gimbal_max_deg, -cfg.gimbal_max_deg):
         fig.add_hline(y=s_, line_dash="dash", line_color="gray", row=5, col=1)
-    if n_rows == 6:
-        nd = [np.nan if r["needle_mm"] is None else r["needle_mm"] for r in rows]
-        fig.add_trace(go.Scatter(x=t, y=np.where(burn, nd, np.nan), name="needle", line=dict(color="#1f77b4")), 6, 1)
+    if has_act:
+        key_ = "needle_mm" if cfg.thrust_mode == "physics" else "servo_deg"
+        nd = [np.nan if r[key_] is None else r[key_] for r in rows]
+        fig.add_trace(go.Scatter(x=t, y=np.where(burn, nd, np.nan), name="throttle actuator", line=dict(color="#1f77b4")), 6, 1)
+    fig.add_trace(go.Scatter(x=t, y=series("x"), name="x position", line=dict(color="#d62728")), n_rows, 1)
+    fig.add_trace(go.Scatter(x=t, y=series("y"), name="y position", line=dict(color="#2ca02c")), n_rows, 1)
+    fig.add_hline(y=0, line_dash="dot", line_color="gray", row=n_rows, col=1)
+    if sm.get("disturb"):
+        fig.add_vline(x=sm["disturb"]["t0"], line_dash="dot", line_color="#d62728", row="all", col="all")
     if not np.isnan(t_ign):
         for r_ in range(1, n_rows + 1):
             fig.add_vrect(x0=t_ign, x1=td["t"], fillcolor="orange", opacity=0.07, line_width=0, row=r_, col=1)
@@ -314,6 +377,83 @@ def animation_figure(plane: str, view: str):
     return fig
 
 
+def animation_figure_3d(view: str, camera: str):
+    t = series("t"); z = series("z"); xs = series("x"); ys = series("y"); h = series("h")
+    n = len(rows)
+    step = max(1, int(round(0.01 / cfg.dt)))
+    idx = list(range(0, n, step))
+    if idx[-1] != n - 1:
+        idx.append(n - 1)
+    close = view.startswith("Landing")
+    if close:
+        idx = [i for i in idx if h[i] <= 1.0] or idx
+    q_all = np.array([r["q"] for r in rows])
+    dxs = np.radians(series("dx")); dys = np.radians(series("dy")); Fa = series("F_act")
+    BC = lc.BALL_CENTERS
+
+    def join(segs):
+        X, Y, Z = [], [], []
+        for a, b in segs:
+            X += [a[0], b[0], None]; Y += [a[1], b[1], None]; Z += [a[2], b[2], None]
+        return X, Y, Z
+
+    def geom(i):
+        Rm = lc.quat_to_R(q_all[i]); r = np.array([xs[i], ys[i], z[i]])
+        top = r + Rm @ np.array([0, 0, lc.TOP_Z]); exitp = r + Rm @ np.array([0, 0, lc.NOZZLE_EXIT_Z])
+        balls = (Rm @ BC.T).T + r
+        u = np.array([np.tan(dxs[i]), np.tan(dys[i]), 1.0]); u /= np.linalg.norm(u)
+        plume_end = exitp - (Rm @ u) * (Fa[i] / max(sm["f_avail"], 1.0)) * 0.30
+        if plume_end[2] < 0.0 < exitp[2]:                      # do not draw the exhaust through the floor
+            plume_end = exitp + (plume_end - exitp) * (exitp[2] / (exitp[2] - plume_end[2]))
+        lo, up = [0, 1, 3, 2, 0], [4, 5, 7, 6, 4]
+        cage = [(balls[a], balls[b]) for a, b in zip(lo[:-1], lo[1:])]
+        cage += [(balls[a], balls[b]) for a, b in zip(up[:-1], up[1:])]
+        cage += [(balls[k], balls[k + 4]) for k in range(4)]
+        legs = [(r + Rm @ np.array([0, 0, -0.02 if k < 4 else 0.02]), balls[k]) for k in range(8)]
+        return dict(cage=join(cage), legs=join(legs), axis=join([(top, exitp)]),
+                    up=(balls[4:, 0], balls[4:, 1], balls[4:, 2]), low=(balls[:4, 0], balls[:4, 1], balls[:4, 2]),
+                    plume=join([(exitp, plume_end)]), com=([r[0]], [r[1]], [r[2]]),
+                    drop=join([(r, np.array([r[0], r[1], 0.0]))]))
+
+    g0 = geom(idx[0])
+    span = max(0.6, 1.3 * max(np.abs(xs).max(), np.abs(ys).max()) + 0.35)
+    zmax = (1.0 + lc.H_LEVEL + 0.2) if close else (z[idx[0]] + 0.3)
+    c = max(1.0, zmax / (2 * span))
+    eyes = {"Isometric": dict(x=1.4 * c, y=-1.4 * c, z=0.7 * c), "Front": dict(x=0.0, y=-1.9 * c, z=0.25 * c),
+            "Side": dict(x=1.9 * c, y=0.0, z=0.25 * c), "Top": dict(x=0.0, y=-0.02, z=2.4 * c)}
+    gray = [[0, "#8d99a6"], [1, "#8d99a6"]]
+    traces = [
+        go.Surface(x=[-span, span], y=[-span, span], z=[[0, 0], [0, 0]], showscale=False, opacity=0.35, colorscale=gray, hoverinfo="skip"),
+        go.Scatter3d(x=xs[idx], y=ys[idx], z=z[idx], mode="lines", line=dict(color="#999", dash="dot", width=3), hoverinfo="skip"),
+        go.Scatter3d(x=g0["cage"][0], y=g0["cage"][1], z=g0["cage"][2], mode="lines", line=dict(color="#555", width=4), hoverinfo="skip"),
+        go.Scatter3d(x=g0["legs"][0], y=g0["legs"][1], z=g0["legs"][2], mode="lines", line=dict(color="#888", width=3), hoverinfo="skip"),
+        go.Scatter3d(x=g0["axis"][0], y=g0["axis"][1], z=g0["axis"][2], mode="lines", line=dict(color="#111", width=9), hoverinfo="skip"),
+        go.Scatter3d(x=g0["up"][0], y=g0["up"][1], z=g0["up"][2], mode="markers", marker=dict(size=7, color="#bbb", line=dict(width=1, color="#666")), hoverinfo="skip"),
+        go.Scatter3d(x=g0["low"][0], y=g0["low"][1], z=g0["low"][2], mode="markers", marker=dict(size=8, color="#1f77b4", line=dict(width=1, color="#124")), hoverinfo="skip"),
+        go.Scatter3d(x=g0["plume"][0], y=g0["plume"][1], z=g0["plume"][2], mode="lines", line=dict(color="#ff7f0e", width=10), hoverinfo="skip"),
+        go.Scatter3d(x=g0["com"][0], y=g0["com"][1], z=g0["com"][2], mode="markers", marker=dict(size=5, color="red", symbol="x"), hoverinfo="skip"),
+        go.Scatter3d(x=g0["drop"][0], y=g0["drop"][1], z=g0["drop"][2], mode="lines", line=dict(color="#c44", dash="dot", width=3), hoverinfo="skip"),
+    ]
+    frames = []
+    for i in idx:
+        g = geom(i)
+        title = (f"t = {t[i]:.3f} s | {rows[i]['phase']} | feet {h[i]:.2f} m | v = {series('vz')[i]:.2f} m/s | "
+                 f"tilt {series('tilt')[i]:.1f} deg | thrust {Fa[i]:.1f} N | gimbal ({np.degrees(dxs[i]):.1f}, {np.degrees(dys[i]):.1f}) deg")
+        frames.append(go.Frame(name=f"{i}", traces=[2, 3, 4, 5, 6, 7, 8, 9], layout=go.Layout(title_text=title), data=[
+            go.Scatter3d(x=g[k][0], y=g[k][1], z=g[k][2]) for k in ("cage", "legs", "axis", "up", "low", "plume", "com", "drop")]))
+    fig = go.Figure(data=traces, frames=frames)
+    fig.update_layout(
+        title_text="press Play, drag to orbit, scroll to zoom", height=760, margin=dict(l=0, r=0, t=50, b=0), showlegend=False,
+        scene=dict(xaxis=dict(range=[-span, span], title="x (m)"), yaxis=dict(range=[-span, span], title="y (m)"),
+                   zaxis=dict(range=[0, zmax], title="height (m)"), aspectmode="data", camera=dict(eye=eyes[camera])),
+        updatemenus=[dict(type="buttons", showactive=False, x=0.0, y=0.02, xanchor="left", yanchor="bottom", buttons=[
+            dict(label="Play", method="animate", args=[None, dict(frame=dict(duration=40, redraw=True), transition=dict(duration=0), fromcurrent=True)]),
+            dict(label="Pause", method="animate", args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])],
+        sliders=[dict(active=0, y=0.0, x=0.18, len=0.8, currentvalue=dict(visible=False),
+                      steps=[dict(method="animate", label="", args=[[f.name], dict(mode="immediate", frame=dict(duration=0, redraw=True), transition=dict(duration=0))]) for f in frames])])
+    return fig
+
+
 def checkpoint_table() -> pd.DataFrame:
     out = []
     for cp in res["checkpoints"]:
@@ -338,12 +478,19 @@ tab_anim, tab_ts, tab_cp, tab_cmp, tab_sw, tab_notes = st.tabs(
     ["Trajectory animation", "Time histories", "Checkpoints and events", "Run comparison", "Parameter sweep", "Model notes"])
 
 with tab_anim:
+    mode3d = st.radio("Animation", ["3D", "2D side view"], horizontal=True, key="v_mode")
     a1, a2 = st.columns(2)
-    plane = a1.selectbox("Side-view plane", ["Auto", "XZ", "YZ"], key="v_plane")
     view = a2.selectbox("View", ["Full descent", "Landing close-up (last 1 m)"], key="v_view")
-    st.plotly_chart(animation_figure(plane, view), **STRETCH)
-    st.caption("Schematic frame drawn from the CAD ball positions: blue = lower balls (feet), grey = upper balls, "
-               "orange = exhaust (length scales with thrust), red x = CoM.")
+    if mode3d == "3D":
+        cam = a1.selectbox("Camera", ["Isometric", "Front", "Side", "Top"], key="v_cam")
+        st.plotly_chart(animation_figure_3d(view, cam), **STRETCH)
+        st.caption("Drag to orbit, scroll to zoom, double-click to reset the view. Blue = lower balls (feet), grey = upper balls, "
+                   "orange = exhaust (length scales with thrust), red x = CoM, dotted red line = height above the floor.")
+    else:
+        plane = a1.selectbox("Side-view plane", ["Auto", "XZ", "YZ"], key="v_plane")
+        st.plotly_chart(animation_figure(plane, view), **STRETCH)
+        st.caption("Schematic frame drawn from the CAD ball positions: blue = lower balls (feet), grey = upper balls, "
+                   "orange = exhaust (length scales with thrust), red x = CoM.")
 
 with tab_ts:
     st.plotly_chart(timeseries_figure(), **STRETCH)
@@ -375,7 +522,8 @@ with tab_sw:
     SW = {"Release tumble (deg/s)": ("tumble_dps", 0.0, 20.0), "Mass (kg)": ("mass", 1.0, 2.0),
           "Max thrust, direct (N)": ("f_max_direct", 30.0, 50.0), "Effective TVC arm (m)": ("tvc_arm_m", 0.004, 0.0137),
           "Ignition height (m)": ("ignition_h", 1.0, 3.0), "Thrust lag (s)": ("thrust_tau", 0.01, 0.1),
-          "Sensing latency (s)": ("latency_s", 0.0, 0.06), "Discharge coefficient": ("cd", 0.6, 1.0)}
+          "Sensing latency (s)": ("latency_s", 0.0, 0.06), "Valve dead time (s)": ("thrust_dead_s", 0.0, 0.2),
+          "Disturbance magnitude": ("disturb_mag", 0.0, 10.0), "Discharge coefficient": ("cd", 0.6, 1.0)}
     s1, s2, s3, s4 = st.columns(4)
     pname = s1.selectbox("Parameter", list(SW), key="sw_p")
     fld, d0, d1 = SW[pname]

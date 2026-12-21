@@ -23,7 +23,8 @@ STATUS OF PARAMETERS  (see the tag next to each field in Config)
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict, field
+from collections import deque
+from dataclasses import dataclass, asdict, field, replace
 import numpy as np
 
 G = 9.81
@@ -112,6 +113,20 @@ class Config:
     servo_cmd_hz: float = 50.0           # gimbal command refresh (hobby servo PWM is ~50 Hz)  [PLACE]
     gimbal_lpf_hz: float = 15.0          # low-pass on the gimbal command (0 = off)           [PLACE]
     latency_s: float = 0.0               # sensing latency (state fed to controller is this old)
+
+    # ---- thrust actuator extras ----
+    thrust_dead_s: float = 0.0           # s, valve dead time between command and first thrust   [PLACE] measure from thrust-stand logs
+    curve_angles_deg: tuple = (0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0)   # servo angle -> thrust test [USER data, read off the plot; 0 deg point assumed]
+    curve_forces_n: tuple = (0.0, 2.7, 5.75, 8.4, 10.7, 16.5, 21.3)
+    curve_extrap_deg: float = 0.0        # allow linear extrapolation beyond the last measured angle (0 = clamp)
+
+    # ---- disturbance and position hold ----
+    pos_gain: float = 0.3                # rad per m: lateral position -> tilt command (returns the vehicle to x = y = 0)
+    disturb_type: str = "none"           # none | force pulse | torque pulse | rate kick
+    disturb_t_after_ign: float = 0.25    # s after ignition
+    disturb_mag: float = 3.0             # N (force), N*m (torque) or deg/s (rate kick)
+    disturb_dur: float = 0.05            # s (pulse types)
+    disturb_az_deg: float = 0.0          # direction in the horizontal plane (0 = +x)
 
     # ---- success thresholds ----
     eps_v: float = 0.10                  # m/s
@@ -228,7 +243,22 @@ def simulate(c: Config) -> dict:
     I = I_CAD * (m / M_CAD) if c.scale_inertia_with_mass else I_CAD.copy()
     Iinv = np.linalg.inv(I)
     direct = c.thrust_mode == "direct"
-    noz = None if direct else Nozzle(c)
+    curve = c.thrust_mode == "curve"
+    noz = Nozzle(c) if c.thrust_mode == "physics" else None
+    if curve:
+        ca = np.array(c.curve_angles_deg, float)
+        cf = np.maximum.accumulate(np.array(c.curve_forces_n, float))
+        slope_last = (cf[-1] - cf[-2]) / max(ca[-1] - ca[-2], 1e-9)
+        ang_max = ca[-1] + max(c.curve_extrap_deg, 0.0)
+
+        def F_of_ang(a):
+            a = min(max(a, ca[0]), ang_max)
+            return float(np.interp(a, ca, cf)) if a <= ca[-1] else float(cf[-1] + slope_last * (a - ca[-1]))
+
+        def ang_of_F(F):
+            if F <= cf[-1]:
+                return float(np.interp(F, cf, ca))
+            return float(min(ca[-1] + (F - cf[-1]) / max(slope_last, 1e-9), ang_max))
 
     # --- available thrust ---
     if direct:
@@ -236,6 +266,9 @@ def simulate(c: Config) -> dict:
         if c.feed_limit_on:
             f_avail = min(f_avail, c.feed_limit_kgs * c.ve_ref)
         act_cap = f_avail
+    elif curve:
+        act_cap = ang_max
+        f_avail = F_of_ang(ang_max)
     else:
         act_cap = noz.xs[-1]
         if c.feed_limit_on:
@@ -251,11 +284,17 @@ def simulate(c: Config) -> dict:
     r_eff = np.array([c.pivot_x_off_m, 0.0, c.tvc_arm_m])
     L, rx = c.tvc_arm_m, c.pivot_x_off_m
 
+    ang_rate = c.servo_noload_dps * c.servo_derate        # deg/s, throttle servo (curve mode)
+
     def thrust_of(a):
-        return a if direct else noz.F_of_x(a)
+        if direct:
+            return a
+        if curve:
+            return F_of_ang(a)
+        return noz.F_of_x(a)
 
     # --- right-hand side ---
-    def rhs(y, cmd, powered):
+    def rhs(y, cmd, powered, dist):
         v, q, w = y[IDX_V], y[IDX_Q], y[IDX_W]
         dx, dy, a = y[IDX_DX], y[IDX_DY], y[IDX_ACT]
         Rm = quat_to_R(q)
@@ -268,12 +307,16 @@ def simulate(c: Config) -> dict:
         else:
             acc = np.array([0.0, 0.0, -G])
             tau = np.zeros(3)
+        acc = acc + dist[0] / m              # external disturbance force (world frame)
+        tau = tau + dist[1]                  # external disturbance torque (body frame)
         wdot = Iinv @ (tau - np.cross(w, I @ w))
         qdot = 0.5 * quat_mul(q, np.array([0.0, w[0], w[1], w[2]]))
         ddx = np.clip((cmd[0] - dx) / c.gimbal_tau, -grate, grate)
         ddy = np.clip((cmd[1] - dy) / c.gimbal_tau, -grate, grate)
         if direct:
             da = (cmd[2] - a) / c.thrust_tau
+        elif curve:
+            da = np.clip((cmd[2] - a) / c.thrust_tau, -ang_rate, ang_rate)
         else:
             da = np.clip((cmd[2] - a) / c.thrust_tau, -slew, slew)
         out = np.empty(16)
@@ -299,7 +342,12 @@ def simulate(c: Config) -> dict:
         cz = float((Rm @ (uu / np.linalg.norm(uu)))[2])
         F_cmd = m * (G + a_cmd) / max(cz, 0.5)
         F_cmd = float(np.clip(F_cmd, 0.0, f_avail))
-        act_cmd = F_cmd if direct else min(noz.x_of_F(F_cmd), act_cap)
+        if direct:
+            act_cmd = F_cmd
+        elif curve:
+            act_cmd = min(ang_of_F(F_cmd), act_cap)
+        else:
+            act_cmd = min(noz.x_of_F(F_cmd), act_cap)
         # attitude: tilt error (rotation that brings body-z to desired z)
         # desired body-z: tilt so the THRUST vector (not the body axis) points where we want:
         #   - feed-forward: cancel the current gimbal deflection  (thrust_vertical_ff)
@@ -311,6 +359,9 @@ def simulate(c: Config) -> dict:
         if c.lat_gain:
             z_des[0] -= c.lat_gain * v[0]
             z_des[1] -= c.lat_gain * v[1]
+        if c.pos_gain:                                # return to the original (x, y) position
+            z_des[0] -= c.pos_gain * ym[0]
+            z_des[1] -= c.pos_gain * ym[1]
         lim = np.tan(np.radians(c.lat_tilt_max_deg))
         hz = np.hypot(z_des[0], z_des[1])
         if hz > lim:
@@ -367,6 +418,9 @@ def simulate(c: Config) -> dict:
     events.append((0.0, f"Release: feet at {c.release_h:.2f} m, tumble {c.tumble_dps:.1f} deg/s"))
     touched = False
     y_end, t_end = y.copy(), 0.0
+    act_q = deque()                       # (time, command) history for the valve dead time
+    dist_logged = False
+    kick_done = False
 
     def metrics(yy, tt, F_cmd_now):
         Rm = quat_to_R(yy[IDX_Q])
@@ -381,7 +435,8 @@ def simulate(c: Config) -> dict:
             F_req=m * (G + vd**2 / (2 * max(h, c.h_min))),
             F_cmd=F_cmd_now, F_act=F_act, F_avail=f_avail,
             dx=float(np.degrees(yy[IDX_DX])), dy=float(np.degrees(yy[IDX_DY])),
-            needle_mm=(None if direct else float(yy[IDX_ACT] * 1e3)),
+            needle_mm=(float(yy[IDX_ACT] * 1e3) if not (direct or curve) else None),
+            servo_deg=(float(yy[IDX_ACT]) if curve else None),
         )
 
     for i in range(n_max):
@@ -429,7 +484,15 @@ def simulate(c: Config) -> dict:
                 if t + 1e-9 >= next_servo_t:            # servo only sees a new command at its own refresh rate
                     g_hold = g_filt.copy()
                     next_servo_t = t + 1.0 / c.servo_cmd_hz
-                cmd = np.array([g_hold[0], g_hold[1], actc])
+                if c.thrust_dead_s > 0:                  # valve dead time: the thrust command arrives late
+                    act_q.append((t, actc))
+                    tgt = t - c.thrust_dead_s
+                    while len(act_q) > 1 and act_q[1][0] <= tgt:
+                        act_q.popleft()
+                    actc_eff = act_q[0][1] if act_q[0][0] <= tgt else 0.0
+                else:
+                    actc_eff = actc
+                cmd = np.array([g_hold[0], g_hold[1], actc_eff])
             powered = True
         else:
             cmd = np.zeros(3)
@@ -444,15 +507,38 @@ def simulate(c: Config) -> dict:
 
         prev_y, prev_h, prev_clr = y.copy(), h, clr
 
+        # external disturbance (only after ignition)
+        dist = (np.zeros(3), np.zeros(3))
+        if c.disturb_type != "none" and t_ign is not None:
+            t0d = t_ign + c.disturb_t_after_ign
+            azd = np.radians(c.disturb_az_deg)
+            dvec = np.array([np.cos(azd), np.sin(azd), 0.0])
+            if c.disturb_type == "rate kick":
+                if (not kick_done) and t >= t0d:
+                    y[IDX_W] = y[IDX_W] + np.radians(c.disturb_mag) * dvec
+                    kick_done = True
+                    events.append((t, f"Disturbance: rate kick {c.disturb_mag:.1f} deg/s"))
+            elif t0d <= t < t0d + c.disturb_dur:
+                if c.disturb_type == "force pulse":
+                    dist = (c.disturb_mag * dvec, np.zeros(3))
+                elif c.disturb_type == "torque pulse":
+                    dist = (np.zeros(3), c.disturb_mag * dvec)
+                if not dist_logged:
+                    unit = "N" if c.disturb_type == "force pulse" else "N*m"
+                    events.append((t, f"Disturbance: {c.disturb_type} {c.disturb_mag:.2f} {unit} for {c.disturb_dur:.3f} s"))
+                    dist_logged = True
+
         # RK4 step
-        k1 = rhs(y, cmd, powered)
-        k2 = rhs(y + 0.5 * dt * k1, cmd, powered)
-        k3 = rhs(y + 0.5 * dt * k2, cmd, powered)
-        k4 = rhs(y + dt * k3, cmd, powered)
+        k1 = rhs(y, cmd, powered, dist)
+        k2 = rhs(y + 0.5 * dt * k1, cmd, powered, dist)
+        k3 = rhs(y + 0.5 * dt * k2, cmd, powered, dist)
+        k4 = rhs(y + dt * k3, cmd, powered, dist)
         y = y + dt / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)
         y[IDX_Q] /= np.linalg.norm(y[IDX_Q])
         if direct:
             y[IDX_ACT] = max(y[IDX_ACT], 0.0)
+        elif curve:
+            y[IDX_ACT] = float(np.clip(y[IDX_ACT], 0.0, ang_max))
         else:
             y[IDX_ACT] = float(np.clip(y[IDX_ACT], 0.0, noz.xs[-1]))
     else:
@@ -488,15 +574,48 @@ def simulate(c: Config) -> dict:
         gimbal_sat_frac=(sum(1 for r in burn if max(abs(r["dx"]), abs(r["dy"])) >= g_lim) / len(burn)) if burn else 0.0,
         peak_thrust=max((r["F_act"] for r in burn), default=0.0),
         min_margin=min((r["F_avail"] / r["F_req"] for r in burn if r["F_req"] > 0), default=float("nan")),
-        nozzle_area_ratio_open=(None if direct else noz.A_ratio_open),
-        f_full_open=(c.f_max_direct if direct else noz.F_of_x(noz.xs[-1])),
+        nozzle_area_ratio_open=(None if (direct or curve) else noz.A_ratio_open),
+        f_full_open=(c.f_max_direct if direct else (f_avail if curve else noz.F_of_x(noz.xs[-1]))),
     )
+    # disturbance recovery, measured against the same run without the disturbance
+    dm = None
+    if c.disturb_type != "none" and t_ign is not None:
+        base = simulate(replace(c, disturb_type="none"))
+        br = base["rows"]
+        t0d = t_ign + c.disturb_t_after_ign
+        n = min(len(rows), len(br))
+        idx = [k for k in range(n) if rows[k]["t"] >= t0d and rows[k]["phase"] == "BURN"]
+        if len(idx) > 2:
+            dtilt = [abs(rows[k]["tilt"] - br[k]["tilt"]) for k in idx]
+            dpos = [float(np.hypot(rows[k]["x"] - br[k]["x"], rows[k]["y"] - br[k]["y"])) for k in idx]
+            tol = max(0.5, 0.15 * max(dtilt))
+            bad = [j for j, d in enumerate(dtilt) if d > tol]
+            if not bad:
+                rec = 0.0
+            elif bad[-1] >= len(idx) - 1:
+                rec = None
+            else:
+                rec = rows[idx[bad[-1] + 1]]["t"] - t0d
+            dm = dict(type=c.disturb_type, t0=t0d, peak_tilt_dev=max(dtilt), peak_pos_dev=max(dpos),
+                      tilt_recovery_s=rec, tol=tol, final_pos_err=float(np.hypot(y_end[0], y_end[1])),
+                      base_final_pos_err=float(np.hypot(base["touchdown"]["x"], base["touchdown"]["y"])),
+                      base_soft=base["touchdown"]["soft"])
+    summary["disturb"] = dm
     return dict(config=c, rows=rows, events=sorted(events, key=lambda e: e[0]),
                 checkpoints=sorted(checkpoints, key=lambda r: -r["checkpoint_m"]),
                 touchdown=td, summary=summary, nozzle=noz)
 
 
 def run_summary_row(res: dict, label: str = "") -> dict:
+    row = _run_summary_row(res, label)
+    dm = res["summary"].get("disturb")
+    if dm:
+        row.update({"disturbance": dm["type"], "peak_tilt_dev_deg": round(dm["peak_tilt_dev"], 1),
+                    "final_pos_err_m": round(dm["final_pos_err"], 3)})
+    return row
+
+
+def _run_summary_row(res: dict, label: str = "") -> dict:
     c, td, sm = res["config"], res["touchdown"], res["summary"]
     row = {"run": label, "mass_kg": c.mass, "release_m": c.release_h, "ignition_m": c.ignition_h,
            "tumble_dps": c.tumble_dps, "mode": c.thrust_mode, "Fmax_N": round(sm["f_avail"], 1),
