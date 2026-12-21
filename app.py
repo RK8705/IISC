@@ -510,6 +510,69 @@ def attitude_figure():
     return fig
 
 
+def flight_attitude_figure(view, lateral_zoom, speed):
+    """Synchronized world projections and body-axis attitude, from recorded states."""
+    t = series("t"); pos = np.column_stack([series(k) for k in ("x", "y", "z")])
+    R = np.array([lc.quat_to_R(r["q"]) for r in rows])
+    # ZYX Euler angles: world yaw, intermediate pitch, body roll.
+    angles = np.degrees(np.column_stack([np.arctan2(R[:,2,1], R[:,2,2]),
+        np.arcsin(np.clip(-R[:,2,0], -1, 1)), np.arctan2(R[:,1,0], R[:,0,0])]))
+    angles[:,2] = np.degrees(np.unwrap(np.radians(angles[:,2])))
+    tilt = series("tilt")
+    idx = np.unique(np.r_[np.arange(0,len(t),max(1,int(round(.02/cfg.dt)))),len(t)-1]).astype(int)
+    if view.startswith("Landing"):
+        idx = idx[series("h")[idx] <= 1] if np.any(series("h")[idx] <= 1) else idx
+    fig = make_subplots(rows=2, cols=3, specs=[[{}, {}, {}],[{"type":"scene"},{"colspan":2},None]],
+        subplot_titles=["Front: X–Z trajectory", "Side: Y–Z trajectory", "Top: X–Y trajectory", "True body orientation (CoM fixed)", "Roll / pitch / yaw / tilt vs time"], vertical_spacing=.15)
+    dynamic=[]
+    def add(tr, row, col, moving=False):
+        if moving: dynamic.append(len(fig.data))
+        fig.add_trace(tr,row=row,col=col)
+    planes=[(0,2),(1,2),(0,1)]
+    colors=["#e34b4b","#20a060","#3478ef"]
+    def projected(i,a,b):
+        scale=np.array([lateral_zoom,lateral_zoom,1.]); q=pos[i]*scale
+        return [go.Scatter(x=pos[idx[idx<=i],a]*scale[a],y=pos[idx[idx<=i],b]*scale[b]),
+                go.Scatter(x=[q[a]],y=[q[b]]),
+                go.Scatter(x=[q[a],q[a]+.22*R[i,a,2]*scale[a]],y=[q[b],q[b]+.22*R[i,b,2]*scale[b]])]
+    i0=idx[0]
+    for col,(a,b) in enumerate(planes,1):
+        scale=np.array([lateral_zoom,lateral_zoom,1.]);
+        add(go.Scatter(x=pos[idx,a]*scale[a],y=pos[idx,b]*scale[b],mode="lines",line=dict(color="#888",dash="dot"),showlegend=False),1,col)
+        for tr,style in zip(projected(i0,a,b),[dict(mode="lines",line=dict(color="#18a5c7",width=4)),dict(mode="markers",marker=dict(size=10,color="#ef981b")),dict(mode="lines+markers",line=dict(color="#3478ef",width=4),marker=dict(size=4))]):
+            tr.update(**style,showlegend=False); add(tr,1,col,True)
+        for axis,k in [("x",a),("y",b)]:
+            vals=pos[idx,k]*scale[k]; pad=max(.025*scale[k],.08*np.ptp(vals),.24*scale[k]);
+            getattr(fig,"update_"+axis+"axes")(range=[float(vals.min()-pad),float(vals.max()+pad)],title_text="XYZ"[k]+(" (m)" if k==2 or lateral_zoom==1 else f" (m ×{lateral_zoom:g})"),row=1,col=col)
+    def body(i):
+        b=(R[i]@lc.BALL_CENTERS.T).T
+        pairs=[(0,1),(1,3),(3,2),(2,0),(4,5),(5,7),(7,6),(6,4),(0,4),(1,5),(2,6),(3,7)]
+        xyz=np.array([v for a,c in pairs for v in (b[a],b[c],[np.nan]*3)])
+        out=[go.Scatter3d(x=xyz[:,0],y=xyz[:,1],z=xyz[:,2])]
+        for k in range(3):
+            v=R[i,:,k]*.34; out.append(go.Scatter3d(x=[0,v[0]],y=[0,v[1]],z=[0,v[2]],text=["", "+"+"XYZ"[k]]))
+        out.append(go.Scatter3d(x=[b[0,0]],y=[b[0,1]],z=[b[0,2]]))
+        return out
+    for k in range(3):
+        v=np.eye(3)[k]*.39; add(go.Scatter3d(x=[0,v[0]],y=[0,v[1]],z=[0,v[2]],mode="lines+text",text=["","World "+"XYZ"[k]],line=dict(color="#888",dash="dash",width=3),showlegend=False),2,1)
+    for j,tr in enumerate(body(i0)):
+        if j==0: tr.update(mode="lines",line=dict(color="#8795a5",width=6))
+        elif j<4: tr.update(mode="lines+markers+text",line=dict(color=colors[j-1],width=8),marker=dict(size=4,color=colors[j-1]),textposition="top center")
+        else: tr.update(mode="markers",marker=dict(size=8,color="#ef981b",symbol="diamond"))
+        tr.update(showlegend=False); add(tr,2,1,True)
+    for j,name in enumerate(["Roll","Pitch","Yaw (unwrapped)","Tilt"]):
+        add(go.Scatter(x=t,y=angles[:,j] if j<3 else tilt,mode="lines",name=name,line=dict(color=(colors+["#ef981b"])[j])),2,2)
+    ymin=float(min(angles.min(),tilt.min())); ymax=float(max(angles.max(),tilt.max())); pad=max(1.,.08*(ymax-ymin))
+    def cursor(i): return go.Scatter(x=[t[i],t[i]],y=[ymin-pad,ymax+pad])
+    tr=cursor(i0); tr.update(mode="lines",line=dict(color="#888",dash="dash"),showlegend=False); add(tr,2,2,True)
+    def heading(i):
+        return f"t={t[i]:.3f} s | {rows[i]['phase']} | roll {angles[i,0]:+.1f}° | pitch {angles[i,1]:+.1f}° | yaw {angles[i,2]:+.1f}° | tilt {tilt[i]:.1f}° | angular speed {rows[i]['w']:.1f}°/s"
+    fig.frames=[go.Frame(name=str(i),traces=dynamic,data=[tr for a,b in planes for tr in projected(i,a,b)]+body(i)+[cursor(i)],layout=go.Layout(title_text=heading(i))) for i in idx]
+    fig.update_layout(title=heading(i0),height=900,margin=dict(l=35,r=20,t=85,b=100),scene=dict(aspectmode="cube",camera=dict(eye=dict(x=1.5,y=-1.7,z=.8)),**{k+"axis":dict(range=[-.44,.44],title=k.upper()) for k in "xyz"}),legend=dict(orientation="h",y=-.08),updatemenus=[dict(type="buttons",x=0,y=-.15,buttons=[dict(label="Play",method="animate",args=[None,dict(frame=dict(duration=int(20/speed),redraw=True),transition=dict(duration=0),fromcurrent=True)]),dict(label="Pause",method="animate",args=[[None],dict(mode="immediate",frame=dict(duration=0,redraw=False))])])],sliders=[dict(x=.2,len=.78,y=-.15,currentvalue=dict(prefix="Time (s): "),steps=[dict(label=f"{t[i]:.3f}",method="animate",args=[[str(i)],dict(mode="immediate",frame=dict(duration=0,redraw=True),transition=dict(duration=0))]) for i in idx])])
+    fig.update_xaxes(title_text="Time (s)",row=2,col=2); fig.update_yaxes(title_text="Angle (deg)",row=2,col=2)
+    return fig
+
+
 def checkpoint_table() -> pd.DataFrame:
     out = []
     for cp in res["checkpoints"]:
@@ -534,10 +597,58 @@ tab_anim, tab_ts, tab_cp, tab_cmp, tab_sw, tab_mc, tab_flight, tab_notes = st.ta
     ["Trajectory animation", "Time histories", "Checkpoints and events", "Run comparison", "Parameter sweep", "Monte Carlo", "Flight-data overlay", "Verification & notes"])
 
 with tab_anim:
-    mode3d = st.radio("Animation", ["3D", "2D side view", "Attitude close-up"], horizontal=True, key="v_mode")
+    mode3d = st.radio("Animation", ["CAD flight inspection", "Flight & Attitude Analysis", "3D", "2D side view", "Attitude close-up"], horizontal=True, key="v_mode")
     a1, a2 = st.columns(2)
     view = a2.selectbox("View", ["Full descent", "Landing close-up (last 1 m)"], key="v_view")
-    if mode3d == "3D":
+    if mode3d == "CAD flight inspection":
+        from pathlib import Path
+        import cad_flight
+        folder = st.text_input("CAD asset folder", str(Path(__file__).resolve().parent / "assets") if (Path(__file__).resolve().parent / "assets/cad_snapshot.json").exists() else str(Path.home() / "FusionMCP"))
+        close = st.checkbox("CoM-centred attitude view", value=True)
+        import time
+        articulated = st.checkbox("Provisional independent nozzle articulation", value=False)
+        speed = st.selectbox("CAD playback speed", [0.1, 0.25, 0.5, 1.0], index=1)
+        play = st.checkbox("Play CAD flight", value=False)
+        idx = st.slider("Simulation sample (manual)", 0, len(rows)-1, 0)
+        pivot = np.array([-8.093, -7.665, 5.063])/1000
+        @st.cache_data
+        def cached_mesh(folder, revision):
+            return cad_flight.load_mesh(folder)
+        @st.cache_data
+        def cached_parts(path, revision):
+            with np.load(path, allow_pickle=False) as d:
+                return {k:d[k] for k in d.files}
+        start = time.monotonic()
+        @st.fragment(run_every=0.15 if play else None)
+        def cad_panel():
+            j = idx
+            if play:
+                target = rows[idx]['t'] + (time.monotonic()-start)*speed
+                j = min(len(rows)-1, int(np.searchsorted([r['t'] for r in rows],target)))
+            r=rows[j]
+            st.caption(f"t={r['t']:.3f} s | altitude={r['h']:.3f} m | vz={r['vz']:.2f} m/s | thrust={r['F_act']:.2f} N | tilt={r['tilt']:.2f}° | TVC=({r['dx']:.2f}°, {r['dy']:.2f}°)")
+            try:
+                base=Path(folder).expanduser()
+                if articulated:
+                    path=base/'articulated.npz'
+                    data=cached_parts(str(path),path.stat().st_mtime_ns)
+                    fig=cad_flight.articulated_figure(data,rows,j,close,pivot)
+                    st.caption("Provisional nozzle motion around candidate pivot; fixed links and horns, bounds-selected meshes. Not a validated mechanism.")
+                else:
+                    v,f,mass=cached_mesh(folder,(base/'cad_snapshot.json').stat().st_mtime_ns)
+                    fig=cad_flight.figure(v,f,rows,j,close)
+                    st.caption(f"CAD mass {mass:.5f} kg; simulation physics unchanged.")
+                st.plotly_chart(fig, **STRETCH)
+                if play and j==len(rows)-1: st.caption("Playback complete. Uncheck Play to inspect manually.")
+            except (OSError, ValueError, KeyError) as exc:
+                st.warning(f"CAD assets unavailable: {exc}. Run pack_assets.py locally for articulated mode.")
+        cad_panel()
+    elif mode3d == "Flight & Attitude Analysis":
+        zoom = a1.selectbox("Lateral display magnification", [1, 5, 10, 20], index=1)
+        speed = st.selectbox("Playback speed", [0.1, 0.25, 0.5, 1.0], index=1)
+        st.plotly_chart(flight_attitude_figure(view, zoom, speed), **STRETCH)
+        st.caption("Cyan = travelled CoM path; dotted = complete path; orange = current CoM / marked body corner; blue = projected body +Z. Lateral magnification and independent plot scales distort apparent angles in trajectory projections only. The 3D body view uses true orientation and equal scales. Euler angles use ZYX convention and become ambiguous near pitch ±90°; tilt is independent of Euler angles.")
+    elif mode3d == "3D":
         cam = a1.selectbox("Camera", ["Isometric", "Front", "Side", "Top"], key="v_cam")
         st.plotly_chart(animation_figure_3d(view, cam), **STRETCH)
         st.caption("Drag to orbit, scroll to zoom, double-click to reset the view. Blue = lower balls (feet), grey = upper balls, "
