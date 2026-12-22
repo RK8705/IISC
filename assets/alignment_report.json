@@ -1,0 +1,638 @@
+[
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "M1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441407671
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "T3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "M4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441409092
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "T4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "B1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "T1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "T2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "B3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "B2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "M3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441409092
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "B4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441404829
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "M2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.02565002441407671
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "BL1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770365696
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "BL2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770365696
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "BL3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770351485
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "BL4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770351485
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "TL1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770365696
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "TL2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770365696
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "TL3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770351485
+  },
+  {
+    "occurrence": "Frame:1+FrameTubes:1",
+    "body": "TL4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.006907136770351485
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.011348336042971141
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.01134833604294272
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.011348336042971141
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.01134833604294272
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body5",
+    "candidate": "raw",
+    "bounds_error_mm": 0.011348336042971141
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body6",
+    "candidate": "raw",
+    "bounds_error_mm": 0.011348336042971141
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body7",
+    "candidate": "raw",
+    "bounds_error_mm": 0.01134833604294272
+  },
+  {
+    "occurrence": "Frame:1+FrameManifold:1",
+    "body": "Body8",
+    "candidate": "raw",
+    "bounds_error_mm": 0.01134833604294272
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.008203433220344891
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.008203433220344891
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.00820343322033068
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.00820343322033068
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body5",
+    "candidate": "raw",
+    "bounds_error_mm": 0.00820343322033068
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body6",
+    "candidate": "raw",
+    "bounds_error_mm": 0.008203433220344891
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body7",
+    "candidate": "raw",
+    "bounds_error_mm": 0.00820343322033068
+  },
+  {
+    "occurrence": "Frame:1+TPU-Balls:1",
+    "body": "Body8",
+    "candidate": "raw",
+    "bounds_error_mm": 0.008203433220344891
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 7.217036568363255e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 7.815970093361102e-14
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body3",
+    "candidate": "forward",
+    "bounds_error_mm": 1.9073486257070726e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body4",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394573882564e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body5",
+    "candidate": "forward",
+    "bounds_error_mm": 7.489280946515464e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body6",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394573882564e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body7",
+    "candidate": "forward",
+    "bounds_error_mm": 7.489280946515464e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body8",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629395071262479e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body9",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394502828291e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body10",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394502828291e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+mg996R_v2 v1:1",
+    "body": "Body11",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394502828291e-07
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+Nozzle:1+GimbalBlock:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 0.008392855614285821
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+Nozzle:1+GimbalBlock:1",
+    "body": "TVCY2",
+    "candidate": "forward",
+    "bounds_error_mm": 2.8039325705719875e-06
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+Nozzle:1+GimbalBlock:1",
+    "body": "TVCX2",
+    "candidate": "forward",
+    "bounds_error_mm": 2.8039325705719875e-06
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+Nozzle:1+ServoMount:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 0.008981323242192474
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+Nozzle:1",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 2.803932574124701e-06
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+O-Ring:1",
+    "body": "Body3",
+    "candidate": "forward",
+    "bounds_error_mm": 0.002597132126899382
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+O-Ring:1",
+    "body": "Body4",
+    "candidate": "forward",
+    "bounds_error_mm": 0.0025949653416965646
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+SctochYokeLinkage:1+Crank Shaft:1",
+    "body": "Crank Shaft",
+    "candidate": "forward",
+    "bounds_error_mm": 6.966281690306737
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+SctochYokeLinkage:1+Yoke:1+ThrottleNeedle:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 0.015369892120368434
+  },
+  {
+    "occurrence": "Gimbal:1+Nozzle (1):1+SctochYokeLinkage:1+Yoke:1",
+    "body": "Yoke",
+    "candidate": "forward",
+    "bounds_error_mm": 0.0029167175292981184
+  },
+  {
+    "occurrence": "Gimbal:1+UniversalJoint 1/4:1+Craftsman Socket U-Joint Base_4280:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 6.880906319395308e-06
+  },
+  {
+    "occurrence": "Gimbal:1+UniversalJoint 1/4:1+Craftsman Socket U-Joint Intermediate Body_4280:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 3.051757815342171e-07
+  },
+  {
+    "occurrence": "Gimbal:1+UniversalJoint 1/4:1+Craftsman Socket U-Joint Drive_4280-Drive:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 7.103710899514226e-06
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+TVC-X-BallJoint:1+Ball Link:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 2.6911061593998156
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+TVC-X-BallJoint:1+Ball Link:1",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6466695661985824
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+TVC-X-BallJoint:1+Ball Link:2",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 2.6911061593998227
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+TVC-X-BallJoint:1+Ball Link:2",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6466695661985824
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 0.7368008498450358
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 1.242909382474508
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body3",
+    "candidate": "forward",
+    "bounds_error_mm": 1.907348643470641e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body4",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416364
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body5",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416222
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body6",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416506
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body7",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416151
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body8",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6357015567219477
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body9",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394538355427e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body10",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394538355427e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1+mg996R_v2 v1:1",
+    "body": "Body11",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394502828291e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1",
+    "body": "StandOff",
+    "candidate": "raw",
+    "bounds_error_mm": 3.809831710555045e-06
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-X:1",
+    "body": "ServoArm",
+    "candidate": "raw",
+    "bounds_error_mm": 0.0030685509599166494
+  },
+  {
+    "occurrence": "Gimbal:1+GimbalFlange:1",
+    "body": "Body1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.01477050781257816
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameManifolds:1",
+    "body": "Body80",
+    "candidate": "forward",
+    "bounds_error_mm": 1.9466718864922683
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameTubes:1",
+    "body": "MFT4",
+    "candidate": "raw",
+    "bounds_error_mm": 0.007245010282712627
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameTubes:1",
+    "body": "MFT3",
+    "candidate": "raw",
+    "bounds_error_mm": 0.007245010282710851
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameTubes:1",
+    "body": "MFT2",
+    "candidate": "raw",
+    "bounds_error_mm": 0.007245010282712627
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameTubes:1",
+    "body": "MFT1",
+    "candidate": "raw",
+    "bounds_error_mm": 0.007245010282712627
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+TVC-Y-BallJoint:1+Ball Link v1(Mirror):1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 2.6911043716149123
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+TVC-Y-BallJoint:1+Ball Link v1(Mirror):1",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6466695661985753
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+TVC-Y-BallJoint:1+Ball Link v1(Mirror):2",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 2.6911043716149194
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+TVC-Y-BallJoint:1+Ball Link v1(Mirror):2",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6466695661985824
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body1",
+    "candidate": "forward",
+    "bounds_error_mm": 0.7368008498450358
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body2",
+    "candidate": "forward",
+    "bounds_error_mm": 1.242909382474508
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body3",
+    "candidate": "forward",
+    "bounds_error_mm": 1.907348643470641e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body4",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416364
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body5",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416222
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body6",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416506
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body7",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6644492477416151
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body8",
+    "candidate": "forward",
+    "bounds_error_mm": 0.6357015567219477
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body9",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394538355427e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body10",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394538355427e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+mg996R_v2 v1 (1):1",
+    "body": "Body11",
+    "candidate": "forward",
+    "bounds_error_mm": 7.629394502828291e-07
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+ServoArm:1+StandOff:1",
+    "body": "StandOff",
+    "candidate": "raw",
+    "bounds_error_mm": 3.809831710555045e-06
+  },
+  {
+    "occurrence": "Gimbal:1+TVC-Y:1+ServoArm:1",
+    "body": "ServoArm",
+    "candidate": "raw",
+    "bounds_error_mm": 0.0034538988063808063
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameManifolds:1",
+    "body": "MFM1",
+    "candidate": "raw",
+    "bounds_error_mm": 1.7266994749716673
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameManifolds:1",
+    "body": "MFM2",
+    "candidate": "raw",
+    "bounds_error_mm": 1.7269283259496007
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameManifolds:1",
+    "body": "MFM-CenterPlate",
+    "candidate": "raw",
+    "bounds_error_mm": 2.290644304289863
+  },
+  {
+    "occurrence": "Gimbal:1+Gimbal Frame:1+MountFrameManifolds:1",
+    "body": "MFM4 (1)",
+    "candidate": "raw",
+    "bounds_error_mm": 1.985646338342633
+  },
+  {
+    "occurrence": "Gimbal:1",
+    "body": "Body213",
+    "candidate": "raw",
+    "bounds_error_mm": 3.051757815342171e-06
+  },
+  {
+    "occurrence": "Gimbal:1",
+    "body": "Body214",
+    "candidate": "raw",
+    "bounds_error_mm": 1.9774420962903605e-06
+  }
+]
