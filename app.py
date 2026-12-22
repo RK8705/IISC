@@ -327,9 +327,80 @@ def timeseries_figure():
         for r_ in range(1, n_rows + 1):
             fig.add_vrect(x0=t_ign, x1=td["t"], fillcolor="orange", opacity=0.07, line_width=0, row=r_, col=1)
     fig.update_xaxes(title_text="time (s)", row=n_rows, col=1)
-    fig.update_layout(height=250 * n_rows, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.04),
+    fig.update_layout(height=250 * n_rows, margin=dict(l=10, r=10, t=105, b=10), showlegend=True, legend=dict(orientation="h", x=0, y=1.045, xanchor="left", yanchor="bottom", font=dict(size=11)),
                       hovermode="x unified")
     return fig
+
+
+def detailed_telemetry():
+    """Display-only diagnostics from the existing recorded simulation states."""
+    t = series('t')
+    R = np.array([lc.quat_to_R(r['q']) for r in rows])
+    angles = np.degrees(np.column_stack((np.arctan2(R[:,2,1], R[:,2,2]),
+        np.arcsin(np.clip(-R[:,2,0], -1, 1)), np.unwrap(np.arctan2(R[:,1,0], R[:,0,0])))))
+    wb = np.degrees(np.array([r['wb'] for r in rows]))
+    dx, dy = series('dx'), series('dy')
+    F = series('F_act'); cmd = series('F_cmd')
+    u = np.column_stack((np.tan(np.radians(dx)), np.tan(np.radians(dy)), np.ones(len(t))))
+    Fb = F[:,None]*u/np.linalg.norm(u,axis=1)[:,None]
+    torque = np.cross(np.array([cfg.pivot_x_off_m,0,cfg.tvc_arm_m]), Fb)
+    az = np.gradient(series('vz'), t) if len(t)>1 and np.all(np.diff(t)>0) else np.full(len(t),np.nan)
+    burn = np.array([r['phase']=='BURN' for r in rows])
+    data = {'time_s':t, 'altitude_m':series('h'), 'foot_clearance_m':series('h_feet'),
+        'vertical_velocity_mps':series('vz'), 'lateral_speed_mps':series('vlat'), 'vertical_acceleration_est_mps2':az,
+        'x_m':series('x'), 'y_m':series('y'), 'radial_displacement_m':np.hypot(series('x'),series('y')),
+        'roll_deg':angles[:,0], 'pitch_deg':angles[:,1], 'yaw_deg':angles[:,2], 'tilt_deg':series('tilt'),
+        'wx_deg_s':wb[:,0], 'wy_deg_s':wb[:,1], 'wz_deg_s':wb[:,2], 'angular_speed_deg_s':series('w'),
+        'commanded_thrust_N':cmd,'actual_thrust_N':F,'required_thrust_N':np.where(burn,series('F_req'),np.nan),
+        'thrust_error_N':cmd-F,'thrust_weight_ratio':F/(cfg.mass*lc.G), 'gimbal_x_deg':dx,'gimbal_y_deg':dy,
+        'tvc_torque_x_Nm':torque[:,0],'tvc_torque_y_Nm':torque[:,1],'tvc_torque_z_Nm':torque[:,2],
+        'gimbal_travel_used_pct':100*np.maximum(abs(dx),abs(dy))/cfg.gimbal_max_deg}
+    if cfg.thrust_mode in ('physics','curve'):
+        k='needle_mm' if cfg.thrust_mode=='physics' else 'servo_deg'
+        data[k]=series(k)
+    return data
+
+
+def detailed_chart(data, title, unit, keys, limits=()):
+    fig=go.Figure(); t=data['time_s']
+    for k in keys:
+        fig.add_trace(go.Scatter(x=t,y=data[k],name=k.replace('_',' '),mode='lines',showlegend=True))
+    for value,label in limits:
+        fig.add_hline(y=value,line_dash='dash',line_color='gray',annotation_text=label)
+    if sm['ignition'] is not None:
+        ti=sm['ignition']['t']; fig.add_vrect(x0=ti,x1=t[-1],fillcolor='orange',opacity=.07,line_width=0)
+        fig.add_vline(x=ti,line_dash='dot',line_color='orange',annotation_text='Ignition')
+    if td['landed']:
+        fig.add_vline(x=td['t'],line_dash='dot',line_color='green',annotation_text='Touchdown',annotation_position='top left')
+    fig.update_layout(title=title,height=340,xaxis_title='Time (s)',yaxis_title=unit,hovermode='x unified',margin=dict(l=45,r=20,t=65,b=65),showlegend=True,legend=dict(orientation='v', x=0.99, y=0.99, xanchor='right', yanchor='top', bgcolor='rgba(100,100,100,0.15)', bordercolor='rgba(128,128,128,0.5)', borderwidth=1, font=dict(size=11)))
+    return fig
+
+
+def render_detailed_telemetry():
+    data=detailed_telemetry()
+    groups={
+      'Translation': [('Altitude and foot clearance','m',['altitude_m','foot_clearance_m'],[(cfg.ignition_h,'Ignition height')]),('Vertical velocity','m/s',['vertical_velocity_mps'],[]),('Lateral speed','m/s',['lateral_speed_mps'],[]),('Vertical acceleration (numerical estimate)','m/s²',['vertical_acceleration_est_mps2'],[]),('Lateral position','m',['x_m','y_m'],[]),('Radial displacement','m',['radial_displacement_m'],[])],
+      'Attitude': [(a+' angle','deg',[k],[]) for a,k in [('Roll','roll_deg'),('Pitch','pitch_deg'),('Yaw (unwrapped)','yaw_deg')]]+[('Total tilt','deg',['tilt_deg'],[(cfg.eps_tilt_deg,'Touchdown limit')]),('Body angular velocity','deg/s',['wx_deg_s','wy_deg_s','wz_deg_s'],[]),('Total angular speed','deg/s',['angular_speed_deg_s'],[])],
+      'Propulsion': [('Thrust response','N',['commanded_thrust_N','actual_thrust_N','required_thrust_N'],[(sm['f_avail'],'Available thrust')]),('Thrust tracking error','N',['thrust_error_N'],[]),('Thrust-to-weight ratio','ratio',['thrust_weight_ratio'],[(1,'Weight')])],
+      'TVC and control': [('Gimbal X','deg',['gimbal_x_deg'],[(cfg.gimbal_max_deg,'Upper limit'),(-cfg.gimbal_max_deg,'Lower limit')]),('Gimbal Y','deg',['gimbal_y_deg'],[(cfg.gimbal_max_deg,'Upper limit'),(-cfg.gimbal_max_deg,'Lower limit')]),('Modelled TVC torque (body frame)','N·m',['tvc_torque_x_Nm','tvc_torque_y_Nm','tvc_torque_z_Nm'],[]),('Maximum axis travel used','%',['gimbal_travel_used_pct'],[(100,'Travel limit')])]}
+    if 'needle_mm' in data: groups['Propulsion'].append(('Needle position','mm',['needle_mm'],[]))
+    if 'servo_deg' in data: groups['Propulsion'].append(('Throttle servo angle','deg',['servo_deg'],[]))
+    group=st.radio('Analysis category',list(groups),horizontal=True,key='detail_category')
+    st.caption('Actual simulation samples. Acceleration is differentiated from vertical velocity; torque is reconstructed from the existing one-body thrust model and excludes external torque. Euler angles use ZYX convention. Gimbal angles are nozzle deflections, not servo shaft angles.')
+    for i,(title,unit,keys,limits) in enumerate(groups[group]):
+        fig=detailed_chart(data,title,unit,keys,limits)
+        st.plotly_chart(fig,key=f'detail_{group}_{i}',config={'toImageButtonOptions':{'format':'png','filename':keys[0],'scale':2}},**STRETCH)
+        stats=[]
+        for k in keys:
+            a=np.asarray(data[k]); valid=a[np.isfinite(a)]
+            if len(valid): stats.append({'Series':k,'Minimum':float(valid.min()),'Maximum':float(valid.max()),'Final':float(a[-1])})
+        st.dataframe(pd.DataFrame(stats),hide_index=True,**STRETCH)
+    if group=='Translation':
+        fig=go.Figure(go.Scatter(x=data['x_m'],y=data['y_m'],mode='lines',name='Trajectory',customdata=data['time_s'],hovertemplate='X=%{x:.4f} m<br>Y=%{y:.4f} m<br>t=%{customdata:.3f} s<extra></extra>'))
+        fig.add_scatter(x=[data['x_m'][0],data['x_m'][-1]],y=[data['y_m'][0],data['y_m'][-1]],mode='markers+text',text=['Release','Touchdown' if td['landed'] else 'End'],textposition='top center',name='Endpoints')
+        fig.update_layout(title='Horizontal trajectory (equal scale)',xaxis_title='X (m)',yaxis_title='Y (m)',height=420,showlegend=True,legend=dict(orientation='v', x=0.99, y=0.99, xanchor='right', yanchor='top', bgcolor='rgba(100,100,100,0.15)', bordercolor='rgba(128,128,128,0.5)', borderwidth=1, font=dict(size=11)),yaxis=dict(scaleanchor='x',scaleratio=1))
+        st.plotly_chart(fig,key='detail_xy',**STRETCH)
+    st.download_button('Download detailed telemetry (CSV)',pd.DataFrame(data).to_csv(index=False).encode(),file_name='detailed_telemetry.csv',mime='text/csv',key='detail_csv')
 
 
 def animation_figure(plane: str, view: str):
@@ -663,7 +734,11 @@ with tab_anim:
                    "orange = exhaust (length scales with thrust), red x = CoM.")
 
 with tab_ts:
-    st.plotly_chart(timeseries_figure(), **STRETCH)
+    telemetry_view = st.radio("Telemetry view", ["Flight overview", "Detailed engineering analysis"], horizontal=True, key="telemetry_view")
+    if telemetry_view == "Flight overview":
+        st.plotly_chart(timeseries_figure(), **STRETCH)
+    else:
+        render_detailed_telemetry()
     d1, d2 = st.columns(2)
     d1.download_button("Download time series (CSV)", timeseries_dataframe().to_csv(index=False).encode(),
                        file_name="descent_timeseries.csv", mime="text/csv")
