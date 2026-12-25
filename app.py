@@ -667,6 +667,231 @@ def timeseries_dataframe() -> pd.DataFrame:
 tab_anim, tab_ts, tab_cp, tab_cmp, tab_sw, tab_mc, tab_flight, tab_notes = st.tabs(
     ["Trajectory animation", "Time histories", "Checkpoints and events", "Run comparison", "Parameter sweep", "Monte Carlo", "Flight-data overlay", "Verification & notes"])
 
+# Presentation-only enhancements. The original state and geometry are unchanged.
+def _display_camera(name):
+    # Camera distance and projection are rendering settings, not model values.
+    eyes = {
+        "Isometric": dict(x=1.15, y=-1.35, z=0.75),
+        "Front": dict(x=0.0, y=-1.65, z=0.12),
+        "Side": dict(x=1.65, y=0.0, z=0.12),
+        "Top": dict(x=0.0, y=0.0, z=1.9),
+    }
+    up = dict(x=0, y=1, z=0) if name == "Top" else dict(x=0, y=0, z=1)
+    return dict(eye=eyes[name], up=up, projection=dict(type="orthographic"))
+
+
+def _display_3d_style(fig, name, revision):
+    # Preserve all existing scene ranges and real geometry dimensions.
+    grid = dict(showgrid=True, gridcolor="#415166", gridwidth=1,
+                showline=True, linecolor="#7890a6", zerolinecolor="#7890a6",
+                showbackground=True, backgroundcolor="#1e293b")
+    fig.update_layout(scene=dict(camera=_display_camera(name),
+        xaxis=grid, yaxis=grid, zaxis=grid, aspectmode="data"),
+        uirevision=revision, margin=dict(l=0, r=0, t=55, b=55))
+    return fig
+
+
+def _display_cad(fig, centred, camera):
+    _display_3d_style(fig, camera, "cad-display-" + str(centred) + "-" + camera)
+    # Derive the length of the reference line from the geometry already plotted.
+    # The CoM-centred view uses the origin as the visual reference.
+    zs = []
+    for trace in fig.data:
+        coord = getattr(trace, "z", None)
+        if coord is not None:
+            values = np.asarray(coord, dtype=float).ravel()
+            finite = values[np.isfinite(values)]
+            if finite.size:
+                zs.append((float(finite.min()), float(finite.max())))
+    if zs:
+        lower = min(pair[0] for pair in zs)
+        upper = max(pair[1] for pair in zs)
+        fig.add_trace(go.Scatter3d(
+            x=[0, 0], y=[0, 0], z=[lower, upper], mode="lines",
+            line=dict(color="#f1f5f9", width=4, dash="dash"),
+            name="World vertical", hoverinfo="skip"))
+    fig.update_layout(height=720, legend=dict(orientation="h", y=1.03,
+        x=0, xanchor="left", yanchor="bottom"), margin=dict(l=0, r=0, t=65, b=20))
+    return fig
+
+
+def _display_schematic_3d(fig, camera):
+    _display_3d_style(fig, camera, "schematic-" + camera)
+    # Append static guide after all original traces: animation frame indexes stay intact.
+    z_range = fig.layout.scene.zaxis.range
+    if z_range is not None and len(z_range) == 2:
+        fig.add_trace(go.Scatter3d(
+            x=[0, 0], y=[0, 0], z=list(z_range), mode="lines",
+            line=dict(color="#e6edf5", width=3, dash="dash"),
+            name="Vertical reference", hoverinfo="skip", showlegend=False))
+    # Increase the contrast of the existing wireframe and trajectory, not their size.
+    fig.data[1].line.update(color="#45c7e8", width=4)
+    fig.data[2].line.update(color="#d3e0eb")
+    fig.data[3].line.update(color="#8da4b9")
+    fig.data[4].line.update(color="#e9f0f7")
+    return fig
+
+
+def _display_schematic_2d(fig, wide):
+    # x and y coordinates remain in metres. Only the optional display aspect changes.
+    fig.add_vline(x=0, line_color="#f1f5f9", line_dash="dash", line_width=1)
+    fig.data[1].line.update(color="#45c7e8", width=2)
+    fig.data[2].line.update(color="#9caec0")
+    fig.data[3].line.update(color="#e9f0f7")
+    fig.update_xaxes(showgrid=True, gridcolor="#415166", zeroline=False)
+    fig.update_yaxes(showgrid=True, gridcolor="#415166", zeroline=False)
+    fig.update_layout(margin=dict(l=55,r=35,t=65,b=100), height=700)
+    if wide:
+        fig.update_xaxes(constrain="range")
+        fig.update_yaxes(scaleanchor=False)
+    return fig
+
+
+def _display_dual_or_single(source, spatial, wide=False):
+    choice = st.radio("Replay layout", ["Synchronized three-panel", "Single view"],
+        horizontal=True, key="replay_layout_3d" if spatial else "replay_layout_2d")
+    if choice == "Synchronized three-panel":
+        st.caption("All panels share the same original replay clock. The close-up is centred on the vehicle, while the top view uses actual world coordinates.")
+        return _dual_render_view(source, spatial, wide)
+    return source
+
+
+def _dual_render_view(source, spatial, wide=False):
+    """Rearrange the already generated animation traces, not simulation states."""
+    import copy
+
+    source_frames = list(source.frames)
+    if not source_frames:
+        return source
+    coord_names = ("x", "y", "z") if spatial else ("x", "y")
+    com_trace = 8 if spatial else 7
+    # Display body wireframe, markers, and body axis only in the close-up.
+    # The full-world replay retains every original trace.
+    body_indices = [2, 3, 4, 5, 6, 8] if spatial else [2, 3, 4, 5, 7]
+    frame_maps = []
+    for frame in source_frames:
+        frame_maps.append(dict(zip(frame.traces, frame.data)))
+
+    def relative_coords(mapping, index):
+        current = mapping.get(index, source.data[index])
+        origin = mapping.get(com_trace, source.data[com_trace])
+        relative = {}
+        for axis in coord_names:
+            values = getattr(current, axis)
+            center = float(getattr(origin, axis)[0])
+            relative[axis] = [None if v is None else float(v) - center for v in values]
+        return relative
+
+    # Calculate only plot bounds, from the coordinates already rendered.
+    extent = 0.0
+    relative_frames = []
+    for mapping in frame_maps:
+        current_body = [relative_coords(mapping, index) for index in body_indices]
+        relative_frames.append(current_body)
+        for coordinates in current_body:
+            for values in coordinates.values():
+                for value in values:
+                    if value is not None and np.isfinite(value):
+                        extent = max(extent, abs(value))
+    bound = max(1.15 * extent, 0.01)
+
+    # The existing frame names index the original recorded rows. This chart
+    # displays their existing x/y coordinates without changing them.
+    top_x = [float(rows[int(frame.name)]["x"]) for frame in source_frames]
+    top_y = [float(rows[int(frame.name)]["y"]) for frame in source_frames]
+    frame_type = go.Scatter3d if spatial else go.Scatter
+    panel_type = "scene" if spatial else "xy"
+    fig = make_subplots(rows=1, cols=3, column_widths=[.34, .40, .26],
+        horizontal_spacing=.055,
+        specs=[[{"type":panel_type}, {"type":panel_type}, {"type":"xy"}]],
+        subplot_titles=("Full view — world coordinates",
+                        "Attitude close-up — same scale",
+                        "Top view — actual X/Y"))
+
+    # World: retain the full original view, including any static guides.
+    for trace in source.data:
+        fig.add_trace(copy.deepcopy(trace), row=1, col=1)
+
+    # Close-up: keep the original trace styles, translate displayed points
+    # around their existing centre marker, and keep all axes at equal scale.
+    close_indices = []
+    for index, coordinates in zip(body_indices, relative_frames[0]):
+        trace = copy.deepcopy(source.data[index])
+        trace.update(**coordinates)
+        close_indices.append(len(fig.data))
+        fig.add_trace(trace, row=1, col=2)
+
+    if spatial:
+        fig.add_trace(go.Scatter3d(x=[0,0], y=[0,0], z=[-bound,bound],
+            mode="lines", line=dict(color="#f1f5f9", dash="dash", width=3),
+            showlegend=False, hoverinfo="skip"), row=1, col=2)
+    else:
+        fig.add_vline(x=0, line_color="#f1f5f9", line_dash="dash",
+            line_width=1, row=1, col=2)
+
+    # Actual top-down coordinates, with a synchronized sample marker.
+    fig.add_trace(go.Scatter(x=top_x, y=top_y, mode="lines",
+        line=dict(color="#45c7e8", width=3), showlegend=False), row=1,col=3)
+    fig.add_trace(go.Scatter(x=[top_x[0]], y=[top_y[0]], mode="markers",
+        marker=dict(color="#9ca3af", size=8, symbol="circle-open"), showlegend=False,
+        name="First displayed sample"), row=1,col=3)
+    marker_index = len(fig.data)
+    fig.add_trace(go.Scatter(x=[top_x[0]], y=[top_y[0]], mode="markers",
+        marker=dict(size=11,color="#f59e0b"), name="Current sample",
+        showlegend=False), row=1,col=3)
+
+    frames = []
+    for i, frame in enumerate(source_frames):
+        original_updates = [copy.deepcopy(trace) for trace in frame.data]
+        close_updates = [frame_type(**coords) for coords in relative_frames[i]]
+        marker = go.Scatter(x=[top_x[i]], y=[top_y[i]])
+        frames.append(go.Frame(name=frame.name, layout=copy.deepcopy(frame.layout),
+            traces=list(frame.traces)+close_indices+[marker_index],
+            data=original_updates+close_updates+[marker]))
+    fig.frames = frames
+
+    if spatial:
+        world_layout = source.layout.scene.to_plotly_json()
+        world_layout.pop("domain", None)
+        close_axis = dict(range=[-bound,bound], showgrid=True, gridcolor="#415166",
+            title="m", showbackground=True, backgroundcolor="#1e293b")
+        fig.update_layout(scene=world_layout, scene2=dict(
+            camera=_display_camera("Isometric"), aspectmode="cube",
+            xaxis=close_axis, yaxis=close_axis, zaxis=close_axis))
+        top_anchor = "x"
+    else:
+        fig.update_xaxes(range=list(source.layout.xaxis.range),
+            title_text=source.layout.xaxis.title.text, row=1,col=1)
+        fig.update_yaxes(range=list(source.layout.yaxis.range),
+            title_text=source.layout.yaxis.title.text,
+            scaleanchor=False if wide else "x", scaleratio=1,
+            constrain="domain", row=1,col=1)
+        fig.update_xaxes(range=[-bound,bound], title_text="Relative lateral (m)",
+            constrain="domain", row=1,col=2)
+        fig.update_yaxes(range=[-bound,bound], title_text="Relative vertical (m)",
+            scaleanchor="x2", scaleratio=1, constrain="domain", row=1,col=2)
+        top_anchor = "x3"
+
+    # Shared true-unit axis scale. Tight margins belong to the display only.
+    xmid=(min(top_x)+max(top_x))/2
+    ymid=(min(top_y)+max(top_y))/2
+    half=max((max(top_x)-min(top_x))/2, (max(top_y)-min(top_y))/2, .001)*1.2
+    fig.update_xaxes(range=[xmid-half,xmid+half], title_text="X (m)",
+        constrain="domain", row=1,col=3)
+    fig.update_yaxes(range=[ymid-half,ymid+half], title_text="Y (m)",
+        scaleanchor=top_anchor, scaleratio=1, constrain="domain", row=1,col=3)
+    fig.update_xaxes(showgrid=True, gridcolor="#415166")
+    fig.update_yaxes(showgrid=True, gridcolor="#415166")
+    # Preserve original play/pause actions and the exact frame sequence.
+    menus=[dict(m.to_plotly_json(), y=-.12) for m in source.layout.updatemenus]
+    sliders=[dict(sl.to_plotly_json(), y=-.12) for sl in source.layout.sliders]
+    fig.update_layout(title=source_frames[0].layout.title, height=690,
+        margin=dict(l=45,r=20,t=90,b=120), showlegend=False,
+        updatemenus=menus, sliders=sliders)
+    return fig
+
+
+
 with tab_anim:
     mode3d = st.radio("Animation", ["CAD flight inspection", "Flight & Attitude Analysis", "3D", "2D side view", "Attitude close-up"], horizontal=True, key="v_mode")
     a1, a2 = st.columns(2)
@@ -676,6 +901,8 @@ with tab_anim:
         import cad_flight
         folder = st.text_input("CAD asset folder", str(Path(__file__).resolve().parent / "assets") if (Path(__file__).resolve().parent / "assets/cad_snapshot.json").exists() else str(Path.home() / "FusionMCP"))
         close = st.checkbox("CoM-centred attitude view", value=True)
+        cad_camera = st.selectbox("CAD camera", ["Isometric", "Front", "Side", "Top"], key="cad_display_camera")
+        st.caption("CoM-centred mode shows attitude but hides translation; turn it off to see the original world-coordinate path. Dashed white = world vertical.")
         import time
         articulated = st.checkbox("Provisional independent nozzle articulation", value=False)
         speed = st.selectbox("CAD playback speed", [0.1, 0.25, 0.5, 1.0], index=1)
@@ -709,7 +936,7 @@ with tab_anim:
                     v,f,mass=cached_mesh(folder,(base/'cad_snapshot.json').stat().st_mtime_ns)
                     fig=cad_flight.figure(v,f,rows,j,close)
                     st.caption(f"CAD mass {mass:.5f} kg; simulation physics unchanged.")
-                st.plotly_chart(fig, **STRETCH)
+                st.plotly_chart(_display_cad(fig, close, cad_camera), **STRETCH)
                 if play and j==len(rows)-1: st.caption("Playback complete. Uncheck Play to inspect manually.")
             except (OSError, ValueError, KeyError) as exc:
                 st.warning(f"CAD assets unavailable: {exc}. Run pack_assets.py locally for articulated mode.")
@@ -721,7 +948,8 @@ with tab_anim:
         st.caption("Cyan = travelled CoM path; dotted = complete path; orange = current CoM / marked body corner; blue = projected body +Z. Lateral magnification and independent plot scales distort apparent angles in trajectory projections only. The 3D body view uses true orientation and equal scales. Euler angles use ZYX convention and become ambiguous near pitch ±90°; tilt is independent of Euler angles.")
     elif mode3d == "3D":
         cam = a1.selectbox("Camera", ["Isometric", "Front", "Side", "Top"], key="v_cam")
-        st.plotly_chart(animation_figure_3d(view, cam), **STRETCH)
+        st.plotly_chart(_display_dual_or_single(_display_schematic_3d(animation_figure_3d(view, cam), cam), spatial=True), **STRETCH)
+        st.caption("Orthographic camera; cyan = original CoM path; dashed white = coordinate-zero vertical reference. True geometry scale is preserved.")
         st.caption("Drag to orbit, scroll to zoom, double-click to reset the view. Blue = lower balls (feet), grey = upper balls, "
                    "orange = exhaust (length scales with thrust), red x = CoM, dotted red line = height above the floor.")
     elif mode3d == "Attitude close-up":
@@ -729,7 +957,14 @@ with tab_anim:
         st.caption("CoM-centred view with fixed world axes. True attitude (no exaggeration). Orange shows nozzle direction even when thrust is off; dashed grey is world vertical. Use the time slider to inspect individual frames.")
     else:
         plane = a1.selectbox("Side-view plane", ["Auto", "XZ", "YZ"], key="v_plane")
-        st.plotly_chart(animation_figure(plane, view), **STRETCH)
+        display = st.radio("2D display scale", ["True scale", "Wide display"], horizontal=True, key="schematic_display_scale")
+        wide = display == "Wide display"
+        if wide:
+            st.warning("Display only: the vertical and lateral axes use independent scales. Apparent tilt and geometry are distorted; coordinates and simulated values are unchanged.")
+        else:
+            st.caption("Equal metre scales preserve the displayed geometry and angles.")
+        st.plotly_chart(_display_dual_or_single(_display_schematic_2d(animation_figure(plane, view), wide), spatial=False, wide=wide), **STRETCH)
+        st.caption("Cyan = original CoM path; dashed white = coordinate-zero reference.")
         st.caption("Schematic frame drawn from the CAD ball positions: blue = lower balls (feet), grey = upper balls, "
                    "orange = exhaust (length scales with thrust), red x = CoM.")
 
